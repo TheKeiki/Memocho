@@ -3,6 +3,7 @@
 //! `memocho [--tint 0..1] [FILE]...`
 
 mod actions;
+mod clock;
 mod document;
 mod encodings;
 mod instance;

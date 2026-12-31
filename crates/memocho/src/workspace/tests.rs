@@ -613,3 +613,256 @@ fn the_status_bar_counts_characters(cx: &mut TestAppContext) {
     let selected = fill_in(s.selected, 2);
     assert_eq!(position(cx), format!("{} {selected}", at(2, 5)));
 }
+
+#[gpui_kit::test]
+fn commands_on_lines_undo_in_one_step(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("uno\ndos tres\nfin");
+    let steps = [
+        // From the end of the text, where the cursor is.
+        ("up home secondary-d", "uno\ndos tres\ndos tres\nfin"),
+        (
+            "shift-up shift-up secondary-j",
+            "uno dos tres dos tres\nfin",
+        ),
+        ("alt-down", "fin\nuno dos tres dos tres"),
+        ("alt-up", "uno dos tres dos tres\nfin"),
+    ];
+    for (keys, expected) in steps {
+        let before = f.text(cx);
+        press(cx, keys);
+        assert_eq!(f.text(cx), expected, "{keys}");
+        press(cx, "secondary-z");
+        assert_eq!(f.text(cx), before, "undoing {keys}");
+        press(cx, "secondary-shift-z");
+        assert_eq!(f.text(cx), expected, "redoing {keys}");
+    }
+}
+
+#[gpui_kit::test]
+#[cfg(target_os = "linux")]
+fn moving_words(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("uno dos\ntres");
+    press(cx, "up home alt-right");
+    assert_eq!(f.text(cx), "dos uno\ntres");
+    press(cx, "alt-right");
+    assert_eq!(f.text(cx), "dos uno\ntres");
+    press(cx, "alt-left");
+    assert_eq!(f.text(cx), "uno dos\ntres");
+}
+
+#[gpui_kit::test]
+fn the_date_replaces_the_selection(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("x");
+    press(cx, "secondary-a f5");
+    let text = f.text(cx);
+    assert!(text.contains(':') && !text.contains('x'), "{text}");
+}
+
+#[gpui_kit::test]
+fn going_to_a_line(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input(&"línea\n".repeat(200));
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-g"
+    };
+    let line = |cx: &mut VisualTestContext| {
+        f.workspace.read_with(cx, |w, cx| {
+            let open = w.go_to_line.is_some();
+            (open, w.active().editor.read(cx).cursor_position().line + 1)
+        })
+    };
+    press(cx, keys);
+    cx.simulate_input("150");
+    press(cx, "enter");
+    assert_eq!(line(cx), (false, 150));
+    press(cx, keys);
+    cx.simulate_input("999");
+    press(cx, "enter");
+    assert_eq!(line(cx), (true, 150));
+    press(cx, "escape");
+    assert_eq!(line(cx), (false, 150));
+    // The editor has the keyboard again.
+    cx.simulate_input("x");
+    assert!(f.text(cx).contains("xlínea"));
+}
+
+#[gpui_kit::test]
+fn finding_and_replacing(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("Uno dos uno\nuno");
+    press(cx, "secondary-f");
+    cx.run_until_parked();
+    cx.simulate_input("uno");
+    cx.run_until_parked();
+    let matches = |cx: &mut VisualTestContext| {
+        f.workspace.read_with(cx, |w, cx| {
+            let session = w.active().editor.read(cx).search_session();
+            (session.open, session.matcher.len())
+        })
+    };
+    assert_eq!(matches(cx), (true, 3));
+    // Keys for lines do nothing to the text from here.
+    let before = f.text(cx);
+    press(cx, "secondary-d secondary-j");
+    assert_eq!(f.text(cx), before);
+    press(cx, "escape");
+    assert!(!matches(cx).0);
+
+    let next = if cfg!(target_os = "macos") {
+        "cmd-g"
+    } else {
+        "f3"
+    };
+    press(cx, next);
+    let selected = f.workspace.read_with(cx, |w, cx| {
+        w.active().editor.read(cx).selected_text().to_string()
+    });
+    assert_eq!(selected.to_lowercase(), "uno");
+
+    let count = f.workspace.update_in(cx, |w, window, cx| {
+        w.active().editor.clone().update(cx, |editor, cx| {
+            editor.replace_all_search_matches("x", window, cx)
+        })
+    });
+    assert_eq!((count, f.text(cx).as_str()), (3, "x dos x\nx"));
+    press(cx, "secondary-z");
+    assert_eq!(f.text(cx), before);
+}
+
+#[gpui_kit::test]
+fn an_invalid_expression_finds_nothing(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("a(b");
+    let search = |query: &'static str, cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, _, cx| {
+            w.active().editor.clone().update(cx, |editor, cx| {
+                editor.set_search_regex(true, cx);
+                editor.set_search_query(query, true, cx);
+                let matcher = &editor.search_session().matcher;
+                (matcher.is_invalid(), matcher.len())
+            })
+        })
+    };
+    assert_eq!(search("a(", cx), (true, 0));
+    assert_eq!(search("a.b", cx), (false, 1));
+}
+
+#[gpui_kit::test]
+fn comparing_with_the_saved_text(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.file("a.txt", "uno\ndos\n");
+    f.open(&[&path], cx);
+    let comparing = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f.workspace.read_with(cx, |w, _| w.compare.is_some())
+    };
+    press(cx, "alt-d");
+    assert!(!comparing(cx), "there are no changes");
+    cx.simulate_input("cero\n");
+    press(cx, "alt-d");
+    assert!(comparing(cx));
+    // Read only.
+    cx.simulate_input("nada");
+    assert_eq!(f.text(cx), "cero\nuno\ndos\n");
+    press(cx, "escape");
+    assert!(!comparing(cx));
+    cx.simulate_input("x");
+    assert_eq!(f.text(cx), "cero\nxuno\ndos\n");
+
+    press(cx, "alt-d");
+    assert!(comparing(cx));
+    press(cx, "secondary-s");
+    assert!(!comparing(cx), "saving leaves nothing to compare");
+    assert_eq!(fs::read(&path).unwrap(), b"cero\nxuno\ndos\n");
+}
+
+#[gpui_kit::test]
+fn the_preview_follows_the_text(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (note, readme) = (f.file("a.txt", "a"), f.file("LÉEME.MD", "# Hola"));
+    f.open(&[&note], cx);
+    let preview = |cx: &mut VisualTestContext| {
+        f.workspace.read_with(cx, |w, _| {
+            let preview = w.active().preview.as_ref();
+            preview.map(|preview| preview.text.to_string())
+        })
+    };
+    press(cx, "alt-p");
+    assert_eq!(preview(cx), None);
+    f.open(&[&readme], cx);
+    press(cx, "alt-p");
+    assert_eq!(preview(cx).as_deref(), Some("# Hola"));
+    cx.simulate_input("x");
+    pass(cx, 1);
+    assert_eq!(preview(cx).as_deref(), Some("x# Hola"));
+    press(cx, "alt-p");
+    assert_eq!(preview(cx), None);
+
+    let large = f.file("large.md", "línea\n".repeat(preview::MAX_BYTES / 6));
+    f.open(&[&large], cx);
+    press(cx, "alt-p");
+    assert_eq!(preview(cx), None);
+}
+
+/// How long things take with large files. Run with `--ignored --nocapture`.
+/// Background work counts here too, as tests have a single thread.
+fn measure(
+    what: &str,
+    size: usize,
+    cx: &mut VisualTestContext,
+    run: impl FnOnce(&mut VisualTestContext),
+) {
+    let start = std::time::Instant::now();
+    run(cx);
+    cx.run_until_parked();
+    eprintln!("{size} KB, {what}: {:.0?}", start.elapsed());
+}
+
+fn markdown(kilobytes: usize) -> String {
+    let block = "## Título con *énfasis*\n\nPárrafo con `código` y [enlace](https://a.mx).\n\n- uno\n- dos\n\n";
+    block.repeat(kilobytes * 1024 / block.len())
+}
+
+#[gpui_kit::test]
+#[ignore = "a measurement"]
+fn large_previews(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    for size in [64, 128, 256, 500] {
+        let path = f.file(&format!("{size}.md"), markdown(size));
+        f.open(&[&path], cx);
+        measure("vista previa", size, cx, |cx| press(cx, "alt-p"));
+        measure("un cuadro", size, cx, |cx| {
+            cx.update(|window, _| window.refresh());
+        });
+        measure("escribir", size, cx, |cx| cx.simulate_input("x"));
+        measure("actualizar", size, cx, |cx| pass(cx, 1));
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "a measurement"]
+fn large_texts(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    for size in [5 * 1024, 10 * 1024] {
+        let path = f.file(&format!("{size}.txt"), markdown(size));
+        measure("abrir", size, cx, |cx| f.open(&[&path], cx));
+        measure("escribir", size, cx, |cx| cx.simulate_input("x"));
+        measure("comparar", size, cx, |cx| press(cx, "alt-d"));
+        measure("cerrar", size, cx, |cx| press(cx, "alt-d"));
+        let editor = f.workspace.read_with(cx, |w, _| w.active().editor.clone());
+        measure("buscar", size, cx, |cx| {
+            editor.update(cx, |e, cx| e.set_search_query("uno", true, cx));
+        });
+        measure("escribir buscando", size, cx, |cx| cx.simulate_input("x"));
+        measure("reemplazar todo", size, cx, |cx| {
+            editor.update_in(cx, |e, window, cx| {
+                e.replace_all_search_matches("é", window, cx);
+            });
+        });
+    }
+}

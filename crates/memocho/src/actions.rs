@@ -1,6 +1,8 @@
 //! Commands, their shortcuts and the menus that list them.
 
-use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::base::input::{
+    Copy, Cut, MoveLineDown, MoveLineUp, Paste, Redo, Replace, Search, SelectAll, Undo,
+};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, OsAction, actions};
 
@@ -38,6 +40,16 @@ actions!(
         ZoomOut,
         ZoomReset,
         Reload,
+        FindNext,
+        FindPrevious,
+        GoToLine,
+        Duplicate,
+        Join,
+        MoveWordsLeft,
+        MoveWordsRight,
+        InsertDateTime,
+        ToggleCompare,
+        TogglePreview,
         Quit
     ]
 );
@@ -68,6 +80,28 @@ pub fn bind_keys(cx: &mut App) {
     bind(cx, main_key!("-"), ZoomOut);
     bind(cx, main_key!("0"), ZoomReset);
     bind(cx, "alt-z", ToggleWrap);
+    bind(cx, main_key!("d"), Duplicate);
+    bind(cx, main_key!("j"), Join);
+    bind(cx, "alt-up", MoveLineUp);
+    bind(cx, "alt-down", MoveLineDown);
+    bind(cx, "f5", InsertDateTime);
+    bind(cx, "alt-d", ToggleCompare);
+    bind(cx, "alt-p", TogglePreview);
+    // The kit already has Ctrl+F and Ctrl+H, or Cmd+F.
+    if cfg!(target_os = "macos") {
+        bind(cx, "cmd-alt-f", Replace);
+        bind(cx, "cmd-g", FindNext);
+        bind(cx, "cmd-shift-g", FindPrevious);
+        bind(cx, "cmd-l", GoToLine);
+    } else {
+        bind(cx, "ctrl-shift-f", Replace);
+        bind(cx, "f3", FindNext);
+        bind(cx, "shift-f3", FindPrevious);
+        bind(cx, "ctrl-g", GoToLine);
+        // On macOS these keys move the cursor by words.
+        bind(cx, "alt-left", MoveWordsLeft);
+        bind(cx, "alt-right", MoveWordsRight);
+    }
     let tabs = [
         main_key!("1"),
         main_key!("2"),
@@ -87,7 +121,16 @@ pub fn bind_keys(cx: &mut App) {
     }
 }
 
-pub fn hamburger(menu: PopupMenu, wrap: bool) -> PopupMenu {
+/// What the menu needs to know about the active document.
+#[derive(Clone, Copy)]
+pub struct MenuState {
+    pub wrap: bool,
+    pub changed: bool,
+    /// `None` if it is not Markdown.
+    pub preview: Option<bool>,
+}
+
+pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
     let s = strings();
     menu.menu(s.new_tab, Box::new(NewTab))
         .menu(s.open, Box::new(Open))
@@ -97,7 +140,18 @@ pub fn hamburger(menu: PopupMenu, wrap: bool) -> PopupMenu {
         .menu(s.save_all, Box::new(SaveAll))
         .menu(s.reload, Box::new(Reload))
         .separator()
-        .menu_with_check(s.word_wrap, wrap, Box::new(ToggleWrap))
+        .menu(s.find, Box::new(Search))
+        .menu(s.replace, Box::new(Replace))
+        .menu(s.go_to_line, Box::new(GoToLine))
+        .separator()
+        .menu_with_enable(s.compare, Box::new(ToggleCompare), state.changed)
+        .menu_with_check_and_disabled(
+            s.preview,
+            state.preview == Some(true),
+            Box::new(TogglePreview),
+            state.preview.is_none(),
+        )
+        .menu_with_check(s.word_wrap, state.wrap, Box::new(ToggleWrap))
         .menu(s.zoom_in, Box::new(ZoomIn))
         .menu(s.zoom_out, Box::new(ZoomOut))
         .menu(s.zoom_reset, Box::new(ZoomReset))
@@ -130,8 +184,22 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::os_action(s.copy, Copy, OsAction::Copy),
             MenuItem::os_action(s.paste, Paste, OsAction::Paste),
             MenuItem::os_action(s.select_all, SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action(s.find, Search),
+            MenuItem::action(s.replace, Replace),
+            MenuItem::action(s.find_next, FindNext),
+            MenuItem::action(s.find_previous, FindPrevious),
+            MenuItem::action(s.go_to_line, GoToLine),
+            MenuItem::separator(),
+            MenuItem::action(s.duplicate, Duplicate),
+            MenuItem::action(s.join, Join),
+            MenuItem::action(s.move_up, MoveLineUp),
+            MenuItem::action(s.move_down, MoveLineDown),
+            MenuItem::action(s.date_time, InsertDateTime),
         ]),
         Menu::new(s.view).items([
+            MenuItem::action(s.compare, ToggleCompare),
+            MenuItem::action(s.preview, TogglePreview),
             MenuItem::action(s.word_wrap, ToggleWrap),
             MenuItem::separator(),
             MenuItem::action(s.zoom_in, ZoomIn),

@@ -8,11 +8,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "unstable-locales"] }
 futures = "=0.3.34"
 # Wayland only for now: the `x11` default feature is left out on purpose.
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 memocho-core = { path = "../memocho-core" }
 notify = "=9.0.1"
+similar = "=2.7.0"
 sys-locale = "=0.3.2"
 url = "=2.5.9"
 

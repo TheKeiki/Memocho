@@ -1,8 +1,11 @@
 //! The window: tabs in the title bar and the active document below.
 
+mod compare;
 mod disk;
+mod preview;
 mod session;
 mod status_bar;
+mod tools;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,6 +48,8 @@ pub struct Workspace {
     asking: bool,
     title: SharedString,
     watcher: Option<Watcher>,
+    go_to_line: Option<tools::GoToLineBar>,
+    compare: Option<compare::Compare>,
     /// A look at the open files is on its way.
     checking: bool,
     /// Where to keep the open tabs. `None` until the previous ones are back.
@@ -77,6 +82,8 @@ impl Workspace {
             asking: false,
             title: SharedString::default(),
             watcher: None,
+            go_to_line: None,
+            compare: None,
             checking: false,
             session: None,
             session_turn: 0,
@@ -107,6 +114,8 @@ impl Workspace {
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index.min(self.documents.len() - 1);
+        self.go_to_line = None;
+        self.compare = None;
         self.active()
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
@@ -129,6 +138,7 @@ impl Workspace {
             {
                 document.text_key = next_key();
                 document.refresh_dirty(cx);
+                this.refresh_preview(editor.entity_id(), cx);
                 cx.notify();
             }
         });
@@ -149,6 +159,7 @@ impl Workspace {
             wrap: false,
             zoom: 100,
             saving: None,
+            preview: None,
             writing: false,
             _changes: [changes, moves],
         };
@@ -553,7 +564,12 @@ impl Workspace {
     }
 
     fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let wrap = self.active().wrap;
+        let document = self.active();
+        let state = actions::MenuState {
+            wrap: document.wrap,
+            changed: document.dirty,
+            preview: document.is_markdown().then_some(document.preview.is_some()),
+        };
         let focus = self.active().editor.read(cx).focus_handle(cx);
         Button::new("menu")
             .ghost()
@@ -561,7 +577,7 @@ impl Workspace {
             .icon(IconName::Menu)
             .tooltip(strings().menu)
             .dropdown_menu(move |menu, _, _| {
-                actions::hamburger(menu.action_context(focus.clone()), wrap)
+                actions::hamburger(menu.action_context(focus.clone()), state)
             })
     }
 
@@ -628,6 +644,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_title(window);
+        self.close_old_compare(window, cx);
         let new_tab = Button::new("new-tab")
             .ghost()
             .small()
@@ -656,7 +673,12 @@ impl Render for Workspace {
             .appearance(false)
             .bordered(false)
             .text_size(px(FONT_SIZE * document.zoom as f32 / 100.))
-            .size_full();
+            .size_full()
+            .into_any_element();
+        let content = match &self.compare {
+            Some(compare) => self.render_compare(compare, cx),
+            None => self.render_with_preview(editor, cx),
+        };
 
         div()
             .key_context(actions::CONTEXT)
@@ -666,6 +688,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_save_all))
             .on_action(cx.listener(Self::on_reload))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_previous))
+            .on_action(cx.listener(Self::on_go_to_line))
+            .on_action(cx.listener(Self::on_duplicate))
+            .on_action(cx.listener(Self::on_join))
+            .on_action(cx.listener(Self::on_move_words_left))
+            .on_action(cx.listener(Self::on_move_words_right))
+            .on_action(cx.listener(Self::on_insert_date_time))
+            .on_action(cx.listener(Self::on_toggle_compare))
+            .on_action(cx.listener(Self::on_toggle_preview))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
@@ -690,7 +722,8 @@ impl Render for Workspace {
                     )
                     .child(bar),
             )
-            .child(div().flex_1().min_h_0().child(editor))
+            .children(self.render_go_to_line(cx))
+            .child(div().flex_1().min_h_0().child(content))
             .child(self.render_status_bar(cx))
     }
 }

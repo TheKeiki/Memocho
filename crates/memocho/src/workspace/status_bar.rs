@@ -42,7 +42,13 @@ impl Workspace {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .child(div().px_2().child(self.position(cx)))
+                    .child(
+                        item("position", self.position(cx))
+                            .tooltip(strings().go_to_line)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_go_to_line(&GoToLine, window, cx);
+                            })),
+                    )
                     .child(item("zoom", format!("{zoom} %")).dropdown_menu_with_anchor(
                         Anchor::BottomRight,
                         self.with_focus(cx, |menu| {
@@ -112,13 +118,21 @@ impl Workspace {
         if !document.dirty {
             return None;
         }
+        let compare = self.command(cx, |this, _, window, cx| {
+            this.on_toggle_compare(&ToggleCompare, window, cx);
+        });
         let revert = self.command(cx, |this, id, window, cx| this.revert(id, window, cx));
         Some(
             item("modified", strings().modified).dropdown_menu_with_anchor(
                 Anchor::BottomLeft,
                 move |menu, _, _| {
                     let revert = revert.clone();
+                    let compare = compare.clone();
                     menu.item(
+                        PopupMenuItem::new(strings().compare)
+                            .on_click(move |_, window, cx| compare(window, cx)),
+                    )
+                    .item(
                         PopupMenuItem::new(strings().revert_all)
                             .on_click(move |_, window, cx| revert(window, cx)),
                     )
@@ -294,7 +308,7 @@ impl Workspace {
         self.save_in(id, format, window, cx).detach();
     }
 
-    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.active().editor.clone();
         editor.update(cx, |editor, cx| editor.focus(window, cx));
     }

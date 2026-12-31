@@ -32,9 +32,17 @@ pub struct Document {
     pub zoom: u32,
     /// The latest save, so that the next one waits for it.
     pub saving: Option<Shared<Task<bool>>>,
+    /// The Markdown on show beside the editor.
+    pub preview: Option<Preview>,
     /// Our own program is changing the file right now.
     pub writing: bool,
     pub _changes: [Subscription; 2],
+}
+
+/// Text for the preview, a little behind the editor's.
+pub struct Preview {
+    pub text: SharedString,
+    pub key: u64,
 }
 
 impl Document {
@@ -47,6 +55,13 @@ impl Document {
             Some(name) => name.to_string_lossy().into_owned().into(),
             None => strings().untitled.into(),
         }
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        let extension = self.path.as_deref().and_then(Path::extension);
+        extension.is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+        })
     }
 
     pub fn refresh_dirty(&mut self, cx: &App) {
@@ -115,6 +130,7 @@ pub fn new_editor(text: String, window: &mut Window, cx: &mut Context<EditorStat
         .auto_close(false)
         .indent_guides(false)
         .folding(false)
+        .searchable(true)
         // The gutter needs an opaque fill to hide text scrolled under it, which
         // would show as a band over the tint.
         .line_number(false);
