@@ -7,7 +7,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 id=io.github.TheKeiki.Memocho
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 desktop="$data/applications/$id.desktop"
-icon="$data/icons/hicolor/scalable/apps/$id.svg"
+theme="$data/icons/hicolor"
+icon="$theme/scalable/apps/$id.svg"
 
 if [[ "${1:-}" == "--remove" ]]; then
     rm -f "$desktop" "$icon"
@@ -19,3 +20,7 @@ else
         "$root/packaging/$id.desktop" > "$desktop"
 fi
 update-desktop-database "$data/applications"
+# With a cache present, GTK and GNOME ignore icons that are not listed in it.
+if [[ -f "$theme/icon-theme.cache" ]]; then
+    gtk4-update-icon-cache --force --ignore-theme-index "$theme"
+fi
