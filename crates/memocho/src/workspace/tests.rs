@@ -1391,3 +1391,31 @@ fn files_from_outside_in_a_new_window(cx: &mut TestAppContext) {
     receive(cx, &[&a], false);
     assert_eq!(shown(cx), ["a.txt", "c.txt"], "it was already open");
 }
+
+#[gpui_kit::test]
+fn typing_in_several_places(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let file = f.file("a.txt", "uno\ndos\ntres\n");
+    f.open(&[&file], cx);
+    let click = |row: usize, modifiers, cx: &mut VisualTestContext| {
+        let position = f.workspace.read_with(cx, |w, cx| {
+            let start = [0, 4, 8][row];
+            let bounds = w.active().editor.read(cx).range_to_bounds(&(start..start));
+            bounds.unwrap().center()
+        });
+        cx.simulate_click(position, modifiers);
+    };
+    let alt = gpui_kit::Modifiers::alt();
+    click(0, gpui_kit::Modifiers::default(), cx);
+    click(1, alt, cx);
+    click(2, alt, cx);
+    cx.simulate_input("- ");
+    assert_eq!(f.text(cx), "- uno\n- dos\n- tres\n");
+    // A single step to undo.
+    press(cx, "secondary-z");
+    assert_eq!(f.text(cx), "uno\ndos\ntres\n");
+    cx.simulate_input("+");
+    press(cx, "escape");
+    cx.simulate_input("!");
+    assert_eq!(f.text(cx).matches('!').count(), 1);
+}
