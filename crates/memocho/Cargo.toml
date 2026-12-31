@@ -1,0 +1,12 @@
+[package]
+name = "memocho"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Wayland only for now: the `x11` default feature is left out on purpose.
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
