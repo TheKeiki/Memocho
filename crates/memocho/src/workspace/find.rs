@@ -55,6 +55,7 @@ impl Workspace {
     fn open_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         /// More than this is a piece of text to work on, not to look for.
         const MAX_SELECTED: usize = 1000;
+        self.rename = None;
         self.go_to_line = None;
         self.compare = None;
         self.settings = None;

@@ -13,19 +13,15 @@ mod prompt;
 mod recent;
 mod strings;
 mod watch;
+mod windows;
 mod workspace;
 
 use std::path::PathBuf;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui_kit::component::TitleBar;
-use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
 
 use instance::Launch;
-use memocho_core::Session;
-use workspace::Workspace;
 
 const APP_ID: &str = "io.github.TheKeiki.Memocho";
 
@@ -97,60 +93,16 @@ fn main() {
         recent::install(recent, cx);
         prompt::install(cx);
         actions::bind_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_background: platform::window_background(preferences::tint(cx)),
-            window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(360.), px(240.))),
-            app_id: Some(APP_ID.to_owned()),
-            ..TitleBar::window_options()
-        };
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            preferences::apply(window, cx);
-            window
-                .observe_window_appearance(preferences::apply)
-                .detach();
-            cx.new(|cx| Workspace::new(window, cx))
-        });
+        windows::install(session, cx);
+        let opened = windows::open_previous(cx);
         cx.spawn(async move |cx| {
-            let (window, workspace) = match opened.await {
-                Ok(opened) => opened,
-                Err(error) => {
-                    eprintln!("memocho: {error:#}");
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-            };
-            let restored = window.update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.watch(window, cx);
-                    preferences::show_notice(window, cx);
-                    session.map(|folder| workspace.restore(Session::new(folder), window, cx))
-                })
-            });
-            if let Ok(Some(restored)) = restored {
-                restored.await;
+            if !opened.await {
+                cx.update(|cx| cx.quit());
+                return;
             }
-            let mut request = Some(paths);
-            while let Some(paths) = request {
-                let shown = window.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.open_paths(paths, window, cx).detach();
-                    });
-                });
-                if shown.is_err() {
-                    break;
-                }
-                request = incoming.next().await;
+            cx.update(|cx| windows::receive(paths, true, cx));
+            while let Some(paths) = incoming.next().await {
+                cx.update(|cx| windows::receive(paths, false, cx));
             }
         })
         .detach();

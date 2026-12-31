@@ -38,6 +38,9 @@ actions!(
     memocho,
     [
         NewTab,
+        NewWindow,
+        Rename,
+        ToggleFullScreen,
         Open,
         ClearRecent,
         Save,
@@ -87,6 +90,8 @@ pub fn bind_keys(cx: &mut App) {
     // Menus show the last binding of each action.
     bind(cx, main_key!("t"), NewTab);
     bind(cx, main_key!("n"), NewTab);
+    bind(cx, main_key!("shift-n"), NewWindow);
+    bind(cx, "f2", Rename);
     bind(cx, main_key!("o"), Open);
     bind(cx, main_key!("s"), Save);
     bind(cx, main_key!("shift-s"), SaveAs);
@@ -118,6 +123,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     // The kit already has Ctrl+F and Ctrl+H, or Cmd+F.
     if cfg!(target_os = "macos") {
+        bind(cx, "ctrl-cmd-f", ToggleFullScreen);
         bind(cx, "cmd-alt-f", Replace);
         bind(cx, "cmd-g", FindNext);
         bind(cx, "cmd-shift-g", FindPrevious);
@@ -125,6 +131,7 @@ pub fn bind_keys(cx: &mut App) {
         bind(cx, "cmd-shift-e", SearchWeb);
         bind(cx, "cmd-,", ToggleSettings);
     } else {
+        bind(cx, "f11", ToggleFullScreen);
         bind(cx, "ctrl-shift-f", Replace);
         bind(cx, "f3", FindNext);
         bind(cx, "shift-f3", FindPrevious);
@@ -161,6 +168,7 @@ pub struct MenuState {
     pub wrap: bool,
     pub changed: bool,
     pub selected: bool,
+    pub full_screen: bool,
     /// `None` if it is not Markdown.
     pub preview: Option<bool>,
 }
@@ -175,6 +183,7 @@ pub fn hamburger(
     let s = strings();
     let menu = menu
         .menu(s.new_item, Box::new(NewTab))
+        .menu(s.new_window, Box::new(NewWindow))
         .menu(s.open, Box::new(Open));
     recent_files(menu, window, cx)
         .separator()
@@ -205,6 +214,8 @@ pub fn hamburger(
                 .menu(s.zoom_in, Box::new(ZoomIn))
                 .menu(s.zoom_out, Box::new(ZoomOut))
                 .menu(s.zoom_reset, Box::new(ZoomReset))
+                .separator()
+                .menu_with_check(s.full_screen, state.full_screen, Box::new(ToggleFullScreen))
         })
         .separator()
         .menu(s.settings_item, Box::new(ToggleSettings))
@@ -276,6 +287,7 @@ pub fn set_menu_bar(cx: &mut App) {
         ]),
         Menu::new(s.file).items([
             MenuItem::action(s.new_item, NewTab),
+            MenuItem::action(s.new_window, NewWindow),
             MenuItem::action(s.open, Open),
             MenuItem::submenu(Menu::new(s.open_recent).items(recent)),
             MenuItem::separator(),
@@ -283,6 +295,7 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::action(s.save_as, SaveAs),
             MenuItem::action(s.save_all, SaveAll),
             MenuItem::action(s.reload, Reload),
+            MenuItem::action(s.rename_item, Rename),
             MenuItem::separator(),
             MenuItem::action(s.close_tab, CloseTab),
         ]),
@@ -316,6 +329,8 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::action(s.zoom_in, ZoomIn),
             MenuItem::action(s.zoom_out, ZoomOut),
             MenuItem::action(s.zoom_reset, ZoomReset),
+            MenuItem::separator(),
+            MenuItem::action(s.full_screen, ToggleFullScreen),
         ]),
     ]);
 }

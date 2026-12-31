@@ -1128,3 +1128,242 @@ fn searching_the_web_for_the_selection(cx: &mut TestAppContext) {
     let address = "https://duckduckgo.com/?q=%C2%BFqu%C3%A9+%26+c%C3%B3mo%3F";
     assert_eq!(cx.opened_url().as_deref(), Some(address));
 }
+
+#[gpui_kit::test]
+fn renaming_the_file(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.md", "a"), f.file("b.txt", "b"));
+    f.open(&[&b, &a], cx);
+    cx.simulate_input("x");
+    press(cx, "alt-p");
+    let bar = |cx: &mut VisualTestContext| f.workspace.read_with(cx, |w, _| w.rename.is_some());
+    press(cx, "f2");
+    cx.run_until_parked();
+    // Only the name was selected, not the extension.
+    cx.simulate_input("b");
+    press(cx, "backspace");
+    cx.simulate_input("ñ");
+    press(cx, "enter");
+    assert!(!bar(cx));
+    assert_eq!(f.tabs(cx), ["b.txt", ">ñ.md*"]);
+    assert!(!a.exists());
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(f.folder.path().join("ñ.md")).unwrap(), b"xa");
+    assert!(!a.exists());
+
+    let rename = |name: &'static str, cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, window, cx| {
+            let id = w.active().id();
+            w.try_rename(id, name, window, cx)
+        })
+    };
+    let s = strings();
+    f.file("otro.txt", "otro");
+    assert_eq!(rename("b.txt", cx), Err(s.already_open_elsewhere.into()));
+    assert_eq!(rename("otro.txt", cx), Err(s.name_taken.into()));
+    assert_eq!(rename("a/b", cx), Err(s.invalid_name.into()));
+    assert_eq!(rename("..", cx), Err(s.invalid_name.into()));
+    assert_eq!(rename("ñ.txt", cx), Ok(()));
+    assert!(
+        f.workspace
+            .read_with(cx, |w, _| w.active().preview.is_none())
+    );
+    assert_eq!(
+        f.on_disk(cx),
+        OnDisk::Same(f.workspace.read_with(cx, |w, _| w.active().stamp))
+    );
+    press(cx, "f2");
+    assert!(bar(cx));
+    press(cx, "escape");
+    assert!(!bar(cx));
+}
+
+#[gpui_kit::test]
+fn closing_several_tabs(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let paths = ["a", "b", "c", "d"].map(|name| f.file(name, name));
+    f.open(&paths.each_ref().map(PathBuf::as_path), cx);
+    press(cx, "secondary-3");
+    cx.simulate_input("x");
+    press(cx, "secondary-2");
+    assert_eq!(f.tabs(cx), ["a", ">b", "c*", "d"]);
+    let close = |names: &[&str], cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, window, cx| {
+            let ids = w.documents.iter().filter(|d| names.contains(&&*d.name()));
+            let ids = ids.map(Document::id).collect();
+            w.close_tabs(ids, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    close(&["c", "d"], cx);
+    answer(cx, strings().cancel);
+    assert_eq!(f.tabs(cx), ["a", "b", ">c*", "d"]);
+    close(&["a", "b", "d"], cx);
+    assert_eq!(f.tabs(cx), [">c*"]);
+    f.open(&[&paths[0]], cx);
+    close(&["a", "c"], cx);
+    answer(cx, strings().save);
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    assert_eq!(fs::read(&paths[2]).unwrap(), b"xc");
+}
+
+/// Launches as `main` does.
+fn launch(cx: &mut TestAppContext, session: &Path, paths: &[&Path]) {
+    cx.update(|cx| {
+        windows::install(Some(session.to_owned()), cx);
+        windows::open_previous(cx).detach();
+    });
+    cx.run_until_parked();
+    receive(cx, paths, true);
+}
+
+fn receive(cx: &mut TestAppContext, paths: &[&Path], launching: bool) {
+    let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+    cx.update(|cx| windows::receive(paths, launching, cx));
+    cx.run_until_parked();
+}
+
+/// The texts of the active tab of each window.
+fn shown(cx: &mut TestAppContext) -> Vec<String> {
+    let mut texts: Vec<_> = windows_of(cx)
+        .into_iter()
+        .map(|(_, workspace)| {
+            workspace.read_with(cx, |w, cx| w.active().editor.read(cx).text().to_string())
+        })
+        .collect();
+    texts.sort();
+    texts
+}
+
+fn windows_of(cx: &mut TestAppContext) -> Vec<(gpui_kit::AnyWindowHandle, Entity<Workspace>)> {
+    cx.update(windows::all)
+}
+
+fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        preferences::install(None, None, cx);
+        recent::install(None, cx);
+        actions::bind_keys(cx);
+    });
+    tempfile::tempdir().unwrap()
+}
+
+#[gpui_kit::test]
+fn each_window_keeps_its_session(cx: &mut TestAppContext) {
+    let folder = setup(cx);
+    let session = folder.path().join("session");
+    let [a, b] = ["a.txt", "b.txt"].map(|name| {
+        let path = folder.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    });
+    launch(cx, &session, &[&a]);
+    assert_eq!(shown(cx), ["a.txt"]);
+    cx.update(|cx| windows::open(vec![b.clone()], cx).detach());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), ["a.txt", "b.txt"]);
+
+    // A file that is open in the other window stays there.
+    receive(cx, &[&a], false);
+    let (window, workspace) = windows_of(cx).remove(1);
+    window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |w, cx| {
+                w.open_paths(vec![a.clone(), b.clone()], window, cx)
+            })
+        })
+        .unwrap()
+        .detach();
+    cx.run_until_parked();
+    let tabs = windows_of(cx)
+        .into_iter()
+        .map(|(_, workspace)| workspace.read_with(cx, |w, _| w.documents.len()));
+    assert_eq!(tabs.collect::<Vec<_>>(), [1, 1]);
+
+    // Quitting keeps both.
+    cx.update(windows::quit);
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert!(folder.path().join("session-2").exists());
+    launch(cx, &session, &[]);
+    assert_eq!(shown(cx), ["a.txt", "b.txt"]);
+
+    // Closing just one is for good.
+    let (window, workspace) = windows_of(cx).remove(0);
+    let gone = workspace.read_with(cx, |w, cx| w.active().editor.read(cx).text().to_string());
+    window
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |w, cx| w.close_window(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let left = shown(cx);
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0], gone);
+    cx.update(windows::quit);
+    cx.run_until_parked();
+    launch(cx, &session, &[]);
+    assert_eq!(shown(cx), left);
+}
+
+#[gpui_kit::test]
+fn closing_one_window_of_several_asks(cx: &mut TestAppContext) {
+    let folder = setup(cx);
+    let session = folder.path().join("session");
+    launch(cx, &session, &[]);
+    cx.update(|cx| windows::open(Vec::new(), cx).detach());
+    cx.run_until_parked();
+    let close = |index: usize, cx: &mut TestAppContext| {
+        let (window, workspace) = windows_of(cx).remove(index);
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |w, cx| {
+                    let editor = w.active().editor.clone();
+                    editor.update(cx, |editor, cx| editor.replace("x", window, cx));
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |w, cx| w.close_window(window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    close(1, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(strings().cancel);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    close(1, cx);
+    cx.simulate_prompt_answer(strings().dont_save);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    // The last one keeps everything.
+    close(0, cx);
+    assert!(!cx.has_pending_prompt());
+    launch(cx, &session, &[]);
+    assert_eq!(shown(cx), ["x"]);
+}
+
+#[gpui_kit::test]
+fn files_from_outside_in_a_new_window(cx: &mut TestAppContext) {
+    let folder = setup(cx);
+    let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|name| {
+        let path = folder.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    });
+    launch(cx, &folder.path().join("session"), &[&a]);
+    receive(cx, &[&b], false);
+    assert_eq!(shown(cx), ["b.txt"], "a tab of the only window");
+    cx.update(|cx| preferences::change(cx, |s| s.new_window = true));
+    receive(cx, &[&c], false);
+    assert_eq!(shown(cx), ["b.txt", "c.txt"]);
+    receive(cx, &[&a], false);
+    assert_eq!(shown(cx), ["a.txt", "c.txt"], "it was already open");
+}

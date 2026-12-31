@@ -513,6 +513,13 @@ fn general(current: &Settings) -> SettingPage {
                 s.status_bar,
                 switch(|s| s.status_bar, |s, on| s.status_bar = on),
             )),
+            SettingGroup::new().item(
+                SettingItem::new(
+                    s.always_new_window,
+                    switch(|s| s.new_window, |s, on| s.new_window = on),
+                )
+                .description(s.always_new_window_detail),
+            ),
             SettingGroup::new().items(search),
         ])
 }

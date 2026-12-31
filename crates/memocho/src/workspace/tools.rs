@@ -149,6 +149,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.rename = None;
         self.compare = None;
         self.settings = None;
         let editor = self.active().editor.clone();

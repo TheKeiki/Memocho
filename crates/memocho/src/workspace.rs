@@ -7,6 +7,7 @@ mod preview;
 mod session;
 mod settings;
 mod status_bar;
+mod tabs;
 mod tools;
 
 use std::io;
@@ -39,7 +40,7 @@ use crate::encodings;
 use crate::preferences::{self, Preferences};
 use crate::strings::{fill_in, strings};
 use crate::watch::Watcher;
-use crate::{platform, recent};
+use crate::{platform, recent, windows};
 use gpui_kit::base::input::{Replace, Search};
 
 pub struct Workspace {
@@ -52,6 +53,7 @@ pub struct Workspace {
     watcher: Option<Watcher>,
     find: find::FindBar,
     go_to_line: Option<tools::GoToLineBar>,
+    rename: Option<tabs::RenameBar>,
     compare: Option<compare::Compare>,
     settings: Option<settings::Screen>,
     /// The settings that the documents follow by now.
@@ -100,6 +102,7 @@ impl Workspace {
             watcher: None,
             find: find::FindBar::new(window, cx),
             go_to_line: None,
+            rename: None,
             compare: None,
             settings: None,
             applied: preferences::settings(cx).clone(),
@@ -114,6 +117,7 @@ impl Workspace {
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                windows::activated(window.window_handle(), cx);
                 this.check_disk(window, cx);
                 preferences::refresh_accent(cx);
             }
@@ -135,6 +139,11 @@ impl Workspace {
         px(preferences::settings(cx).font_size * self.active().zoom as f32 / 100.)
     }
 
+    /// Just one empty document.
+    pub fn is_blank(&self, cx: &App) -> bool {
+        self.documents.len() == 1 && self.documents[0].is_blank(cx)
+    }
+
     fn index_of(&self, id: EntityId) -> Option<usize> {
         self.documents.iter().position(|d| d.id() == id)
     }
@@ -150,6 +159,7 @@ impl Workspace {
         }
         self.active = index.min(self.documents.len() - 1);
         self.go_to_line = None;
+        self.rename = None;
         self.compare = None;
         self.settings = None;
         self.active()
@@ -252,7 +262,12 @@ impl Workspace {
     }
 
     /// Shows the tab that already has this file, if any.
-    fn activate_open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn activate_open(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(index) = self.index_of_path(path) else {
             return false;
         };
@@ -262,7 +277,7 @@ impl Workspace {
         true
     }
 
-    fn index_of_path(&self, path: &Path) -> Option<usize> {
+    pub fn index_of_path(&self, path: &Path) -> Option<usize> {
         let path = memocho_core::resolve(path).ok()?;
         self.documents.iter().position(|document| {
             document
@@ -326,9 +341,10 @@ impl Workspace {
                 }
                 _ => return false,
             };
-            let taken = this.read_with(cx, |this, _| {
+            let taken = this.update_in(cx, |this, window, cx| {
                 this.index_of_path(&path)
                     .is_some_and(|index| this.documents[index].id() != id)
+                    || windows::with_file(&path, Some(window.window_handle()), cx).is_some()
             });
             if taken.unwrap_or(true) {
                 let s = strings();
@@ -378,8 +394,12 @@ impl Workspace {
         cx.background_spawn(saving)
     }
 
-    fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        let ids = self.dirty_ids();
+    fn save_many(
+        &mut self,
+        ids: Vec<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         cx.spawn_in(window, async move |this, cx| {
             for id in ids {
                 let save = this.update_in(cx, |this, window, cx| {
@@ -427,25 +447,65 @@ impl Workspace {
         });
     }
 
+    /// Asks once about all the ones with changes.
+    fn close_tabs(&mut self, ids: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        if let [only] = ids[..] {
+            self.close(only, window, cx);
+            return;
+        }
+        let mut dirty = self.dirty_ids();
+        dirty.retain(|id| ids.contains(id));
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let active = this.active().id();
+            for id in ids {
+                this.remove(id, window, cx);
+            }
+            if let Some(index) = this.index_of(active) {
+                this.activate(index, window, cx);
+            }
+        };
+        if dirty.is_empty() {
+            close(self, window, cx);
+        } else {
+            if let [only] = dirty[..] {
+                let index = self.index_of(only).unwrap_or(0);
+                self.activate(index, window, cx);
+            }
+            self.ask_then(dirty, window, cx, close);
+        }
+    }
+
     fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Everything will be back next time, so there is nothing to ask.
-        if self.save_session_now(cx) {
+        // If everything will be back next time, there is nothing to ask.
+        let comes_back = windows::comes_back(window.window_handle(), cx);
+        if comes_back && self.save_session_now(cx) {
             return true;
         }
         let dirty = self.dirty_ids();
         match dirty[..] {
-            [] => return true,
+            [] => {
+                if !comes_back {
+                    self.drop_session();
+                }
+                return true;
+            }
             [only] => {
                 let index = self.index_of(only).unwrap_or(0);
                 self.activate(index, window, cx);
             }
             _ => {}
         }
-        self.ask_then(dirty, window, cx, |_, window, _| window.remove_window());
+        window.activate_window();
+        self.ask_then(dirty, window, cx, move |this, window, _| {
+            if !comes_back {
+                this.drop_session();
+            }
+            window.remove_window();
+        });
         false
     }
 
-    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_close_window(window, cx) {
             window.remove_window();
         }
@@ -472,7 +532,7 @@ impl Workspace {
             let names: Vec<_> = self
                 .documents
                 .iter()
-                .filter(|d| d.dirty)
+                .filter(|d| dirty.contains(&d.id()))
                 .map(|d| d.name().to_string())
                 .collect();
             let message = fill_in(s.ask_save_many, dirty.len());
@@ -484,14 +544,11 @@ impl Workspace {
             PromptButton::cancel(s.cancel),
         ];
         let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &answers, cx);
-        let only = (dirty.len() == 1).then(|| dirty[0]);
         cx.spawn_in(window, async move |this, cx| {
             let go_on = match answer.await {
                 Ok(0) => {
-                    let save = this.update_in(cx, |this, window, cx| match only {
-                        Some(id) => this.save(id, window, cx),
-                        None => this.save_all(window, cx),
-                    });
+                    let save =
+                        this.update_in(cx, |this, window, cx| this.save_many(dirty, window, cx));
                     match save {
                         Ok(save) => save.await,
                         Err(_) => false,
@@ -504,6 +561,8 @@ impl Workspace {
                 this.asking = false;
                 if go_on {
                     proceed(this, window, cx);
+                } else {
+                    windows::keep_running(cx);
                 }
             })
             .ok();
@@ -573,7 +632,7 @@ impl Workspace {
     }
 
     fn on_save_all(&mut self, _: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all(window, cx).detach();
+        self.save_many(self.dirty_ids(), window, cx).detach();
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -653,12 +712,13 @@ impl Workspace {
         Some(canvas(|_, _, _| {}, paint).absolute().size_full())
     }
 
-    fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.active();
         let state = actions::MenuState {
             wrap: document.wrap,
             changed: document.dirty,
             selected: !document.editor.read(cx).selected_range().is_empty(),
+            full_screen: window.is_fullscreen(),
             preview: document.is_markdown().then_some(document.preview.is_some()),
         };
         let focus = self.active().editor.read(cx).focus_handle(cx);
@@ -716,6 +776,7 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
+        let menu_of = this.clone();
         let tabs: Vec<_> = (0..self.documents.len())
             .map(|index| self.render_tab(index, cx))
             .collect();
@@ -725,6 +786,7 @@ impl Workspace {
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.activate(*index, window, cx);
             }))
+            .context_menu(move |index, menu, _, cx| Self::tab_menu(&menu_of, index, menu, cx))
             .on_reorder(move |from, to, _, cx| {
                 this.update(cx, |this, cx| this.reorder(from, to, cx)).ok();
             })
@@ -742,7 +804,7 @@ impl Render for Workspace {
             .icon(IconName::Plus)
             .tooltip(strings().new_tab)
             .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)));
-        let menu = self.render_menu(cx).into_any_element();
+        let menu = self.render_menu(window, cx).into_any_element();
         let (left, right): (Option<AnyElement>, _) = if platform::menu_on_the_left(cx) {
             (Some(menu), None)
         } else {
@@ -754,6 +816,11 @@ impl Render for Workspace {
             .min_w_0()
             .items_center()
             .gap_1()
+            // The kit moves everything to the right in full screen, for no
+            // reason here.
+            .when(cfg!(target_os = "linux") && window.is_fullscreen(), |bar| {
+                bar.ml(gpui_kit::rems(-0.75))
+            })
             .children(left)
             .child(div().min_w_0().child(self.render_tabs(cx)))
             .child(new_tab)
@@ -781,6 +848,11 @@ impl Render for Workspace {
         div()
             .key_context(actions::CONTEXT)
             .on_action(cx.listener(Self::on_new_tab))
+            .on_action(cx.listener(|_, _: &NewWindow, _, cx| {
+                windows::open(Vec::new(), cx).detach();
+            }))
+            .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
+            .on_action(cx.listener(Self::on_rename))
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_open_recent))
             .on_action(cx.listener(|_, _: &ClearRecent, _, cx| recent::clear(cx)))
@@ -810,7 +882,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(-1, cx)))
             .on_action(cx.listener(Self::on_zoom_reset))
-            .on_action(cx.listener(|this, _: &Quit, window, cx| this.close_window(window, cx)))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| windows::quit(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.open_paths(paths.paths().to_vec(), window, cx).detach();
             }))
@@ -827,6 +899,7 @@ impl Render for Workspace {
                     .child(bar),
             )
             .children(self.render_go_to_line(cx))
+            .children(self.render_rename(cx))
             .children(self.render_find(cx))
             .child(div().flex_1().min_h_0().child(content))
             .when(status_bar, |this| this.child(self.render_status_bar(cx)))
@@ -842,6 +915,16 @@ async fn open_path(
     let path = std::path::absolute(&path).unwrap_or(path);
     if this.update_in(cx, |this, window, cx| this.activate_open(&path, window, cx))? {
         cx.update(|_, cx| recent::add(path, cx))?;
+        return Ok(());
+    }
+    // Or in another window.
+    if cx.update(|window, cx| {
+        let elsewhere = windows::show_open(&path, Some(window.window_handle()), cx);
+        if elsewhere {
+            recent::add(path.clone(), cx);
+        }
+        elsewhere
+    })? {
         return Ok(());
     }
 

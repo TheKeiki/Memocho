@@ -71,6 +71,15 @@ impl Workspace {
         }
     }
 
+    /// The window closes for good: nothing in it comes back.
+    pub(super) fn drop_session(&mut self) {
+        if let Some(session) = self.session.take()
+            && let Err(error) = session.remove()
+        {
+            eprintln!("memocho: {error}");
+        }
+    }
+
     /// The tabs to save, unless nothing changed since the last time.
     fn session_changes(&mut self, cx: &App) -> Option<(u64, usize, Tabs)> {
         let tabs: Vec<_> = self.documents.iter().map(|d| d.to_tab(cx)).collect();
