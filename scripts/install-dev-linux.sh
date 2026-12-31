@@ -13,7 +13,7 @@ icon="$theme/scalable/apps/$id.svg"
 if [[ "${1:-}" == "--remove" ]]; then
     rm -f "$desktop" "$icon"
 else
-    (cd "$root" && cargo build --release)
+    (cd "$root" && cargo build --release --locked)
     install -Dm644 "$root/assets/icon/memocho.svg" "$icon"
     mkdir -p "${desktop%/*}"
     sed "s|^Exec=memocho|Exec=\"$root/target/release/memocho\"|" \
