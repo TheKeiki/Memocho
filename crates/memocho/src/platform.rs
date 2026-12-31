@@ -1,6 +1,6 @@
 //! Platform-specific window choices.
 
-use gpui_kit::WindowBackgroundAppearance;
+use gpui_kit::{App, WindowBackgroundAppearance};
 
 /// Opacity of the window tint when `--tint` is not given.
 ///
@@ -17,4 +17,19 @@ pub fn window_background(tint: f32) -> WindowBackgroundAppearance {
         // GPUI falls back to plain transparency where there is no blur.
         WindowBackgroundAppearance::Blurred
     }
+}
+
+/// The menu goes on the side opposite the window buttons.
+#[cfg(target_os = "linux")]
+pub fn menu_on_the_left(cx: &App) -> bool {
+    use gpui_kit::{WindowButton, WindowButtonLayout};
+    let layout = cx
+        .button_layout()
+        .unwrap_or_else(WindowButtonLayout::linux_default);
+    !layout.left.contains(&Some(WindowButton::Close))
+}
+
+#[cfg(target_os = "macos")]
+pub fn menu_on_the_left(_: &App) -> bool {
+    false
 }
