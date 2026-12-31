@@ -9,6 +9,8 @@ command: memocho
 finish-args:
   - --socket=wayland
   - --device=dri
+  # Through the document portal files open and save, but cannot be renamed.
+  - --filesystem=home
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   build-args:
