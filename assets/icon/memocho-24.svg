@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <title>Memocho</title>
+  <defs><linearGradient id="mar" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22B8CF"/><stop offset="1" stop-color="#2847C9"/></linearGradient></defs>
+  <rect x="2" y="4" width="20" height="18" rx="4.6" fill="url(#mar)"/>
+  <g fill="#000000" opacity="0.28"><rect x="6" y="7" width="2" height="1"/><rect x="11" y="7" width="2" height="1"/><rect x="16" y="7" width="2" height="1"/></g>
+  <g fill="#D5DEEC"><rect x="6" y="2" width="2" height="5" rx="0.8"/><rect x="11" y="2" width="2" height="5" rx="0.8"/><rect x="16" y="2" width="2" height="5" rx="0.8"/></g>
+  <path d="M5.38 17.62 L5.38 9.38 L7.25 9.38 L10.00 12.37 L12.75 9.38 L14.62 9.38 L14.62 17.62 L12.97 17.62 L12.97 12.78 L10.00 15.82 L7.03 12.78 L7.03 17.62 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.75" stroke-linejoin="round"/>
+  <rect x="16" y="16" width="3" height="2" rx="0.5" fill="#FFFFFF"/>
+</svg>

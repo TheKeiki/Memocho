@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Regenerates assets/icon/memocho.icns from memocho.svg.
+"""Regenerates assets/icon/memocho.icns from the SVG files beside it.
 
 Needs ImageMagick with librsvg, and Pillow. The notebook's body becomes the
 824 px square, centred in 1024, of macOS icons; the rings stick out above it.
+The two smallest have drawings of their own.
 """
 
 import io
@@ -23,7 +24,10 @@ assert PLACE in svg and "</g><metadata>" in svg
 
 
 def render(size: int) -> Image.Image:
-    sized = svg.replace('width="1024" height="1024"', f'width="{size}" height="{size}"', 1)
+    if size <= 32:
+        sized = (ICON / f"memocho-{size}.svg").read_text()
+    else:
+        sized = svg.replace('width="1024" height="1024"', f'width="{size}" height="{size}"', 1)
     png = subprocess.run(
         ["magick", "-background", "none", "svg:-", "png32:-"],
         input=sized.encode(),
