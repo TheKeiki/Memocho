@@ -154,6 +154,31 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many symbolic links"))
 }
 
+/// Gives a file another name. It never takes the place of another one.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+
+    // Where case does not count, "A.txt" already exists: it is "a.txt".
+    if cfg!(target_os = "macos")
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        && let (Ok(old), Ok(new)) = (from.symlink_metadata(), to.symlink_metadata())
+        && (old.dev(), old.ino()) == (new.dev(), new.ino())
+    {
+        return fs::rename(from, to);
+    }
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // Some file systems cannot check and rename in one step.
+        Err(error) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP].contains(&error) => {
+            if to.symlink_metadata().is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(from, to)
+        }
+        result => Ok(result?),
+    }
+}
+
 fn parent_of(path: &Path) -> io::Result<&Path> {
     path.parent()
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
@@ -475,5 +500,23 @@ mod tests {
         assert_eq!(check(&path, None, String::new, LF), OnDisk::Changed);
         fs::remove_file(&path).unwrap();
         assert_eq!(check(&path, stamp, uno, LF), OnDisk::Missing);
+    }
+
+    #[test]
+    fn renaming_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|name| dir.path().join(name));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let error = rename(&a, &b).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        rename(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&c).unwrap(), b"a");
+        let capital = dir.path().join("C.txt");
+        rename(&c, &capital).unwrap();
+        assert_eq!(fs::read(&capital).unwrap(), b"a");
+        assert_eq!(rename(&a, &c).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }

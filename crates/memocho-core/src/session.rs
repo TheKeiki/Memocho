@@ -279,6 +279,36 @@ impl Session {
         })
     }
 
+    /// Whether there is nothing in it to bring back.
+    pub fn is_blank(&self) -> bool {
+        let index = match fs::read(self.folder.join(INDEX)) {
+            Ok(index) => index,
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        };
+        serde_json::from_slice::<Index>(&index).is_ok_and(|index| {
+            let mut tabs = index.tabs.iter();
+            index.version == VERSION && tabs.all(|tab| tab.path.is_none() && tab.texts.is_none())
+        })
+    }
+
+    /// Deletes the stored session. From then on, nothing more is saved.
+    pub fn remove(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.turn = u64::MAX;
+        state.files.clear();
+        match fs::remove_file(self.folder.join(INDEX)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        match self.remove_leftovers(&state.files) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        // It stays if there is anything else in it, which is not ours.
+        fs::remove_dir(&self.folder).ok();
+        Ok(())
+    }
+
     fn restore_tab(&self, stored: StoredTab) -> Option<Tab<String>> {
         let read = |name: String| {
             // The name must not lead out of the folder.
@@ -419,6 +449,29 @@ mod tests {
         session.save(4, 0, &[]).unwrap();
         assert_eq!(texts(dir.path()), 0);
         assert_eq!(session.restore().unwrap(), Recovered::default());
+    }
+
+    #[test]
+    fn a_removed_session_does_not_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("session");
+        let session = Session::new(folder.clone());
+        assert!(session.is_blank());
+        session.save(1, 0, &[tab(None, None)]).unwrap();
+        assert!(session.is_blank());
+        let changed = [tab(None, Some((text(1, ""), text(2, "x"))))];
+        session.save(2, 0, &changed).unwrap();
+        assert!(!session.is_blank());
+        session.remove().unwrap();
+        assert!(!folder.exists());
+        // A slow save that ends later.
+        session.save(3, 0, &changed).unwrap();
+        assert!(!folder.exists());
+        session.remove().unwrap();
+
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(INDEX), "{").unwrap();
+        assert!(!Session::new(folder).is_blank(), "damaged is not blank");
     }
 
     #[test]

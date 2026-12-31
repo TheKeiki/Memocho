@@ -30,6 +30,8 @@ pub struct Settings {
     pub encoding: NewEncoding,
     pub recovery: bool,
     pub status_bar: bool,
+    /// Files opened from outside go to a window of their own.
+    pub new_window: bool,
     pub search_engine: SearchEngine,
     /// With `%s` where the words go.
     pub search_url: String,
@@ -52,6 +54,7 @@ impl Default for Settings {
             encoding: NewEncoding::Utf8,
             recovery: true,
             status_bar: true,
+            new_window: false,
             search_engine: SearchEngine::DuckDuckGo,
             search_url: String::new(),
         }
