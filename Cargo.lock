@@ -3948,6 +3948,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "memocho-core"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

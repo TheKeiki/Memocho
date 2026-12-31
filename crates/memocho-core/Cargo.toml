@@ -1,0 +1,12 @@
+[package]
+name = "memocho-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rustix = { version = "=1.1.7", features = ["fs"] }
+tempfile = "=3.27.0"
