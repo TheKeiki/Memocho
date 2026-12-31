@@ -50,6 +50,8 @@ actions!(
         InsertDateTime,
         ToggleCompare,
         TogglePreview,
+        SearchWeb,
+        ToggleSettings,
         Quit
     ]
 );
@@ -93,11 +95,16 @@ pub fn bind_keys(cx: &mut App) {
         bind(cx, "cmd-g", FindNext);
         bind(cx, "cmd-shift-g", FindPrevious);
         bind(cx, "cmd-l", GoToLine);
+        bind(cx, "cmd-shift-e", SearchWeb);
+        bind(cx, "cmd-,", ToggleSettings);
     } else {
         bind(cx, "ctrl-shift-f", Replace);
         bind(cx, "f3", FindNext);
         bind(cx, "shift-f3", FindPrevious);
         bind(cx, "ctrl-g", GoToLine);
+        bind(cx, "ctrl-e", SearchWeb);
+        bind(cx, "f1", ToggleSettings);
+        bind(cx, "ctrl-,", ToggleSettings);
         // On macOS these keys move the cursor by words.
         bind(cx, "alt-left", MoveWordsLeft);
         bind(cx, "alt-right", MoveWordsRight);
@@ -126,6 +133,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct MenuState {
     pub wrap: bool,
     pub changed: bool,
+    pub selected: bool,
     /// `None` if it is not Markdown.
     pub preview: Option<bool>,
 }
@@ -143,6 +151,7 @@ pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
         .menu(s.find, Box::new(Search))
         .menu(s.replace, Box::new(Replace))
         .menu(s.go_to_line, Box::new(GoToLine))
+        .menu_with_enable(s.search_web, Box::new(SearchWeb), state.selected)
         .separator()
         .menu_with_enable(s.compare, Box::new(ToggleCompare), state.changed)
         .menu_with_check_and_disabled(
@@ -156,6 +165,8 @@ pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
         .menu(s.zoom_out, Box::new(ZoomOut))
         .menu(s.zoom_reset, Box::new(ZoomReset))
         .separator()
+        .menu(s.settings_item, Box::new(ToggleSettings))
+        .separator()
         .menu(s.close_tab, Box::new(CloseTab))
         .menu(s.quit, Box::new(Quit))
 }
@@ -164,7 +175,11 @@ pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
 pub fn set_menu_bar(cx: &mut App) {
     let s = strings();
     cx.set_menus([
-        Menu::new("Memocho").items([MenuItem::action(s.quit, Quit)]),
+        Menu::new("Memocho").items([
+            MenuItem::action(s.settings_item, ToggleSettings),
+            MenuItem::separator(),
+            MenuItem::action(s.quit, Quit),
+        ]),
         Menu::new(s.file).items([
             MenuItem::action(s.new_tab, NewTab),
             MenuItem::action(s.open, Open),
@@ -190,6 +205,7 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::action(s.find_next, FindNext),
             MenuItem::action(s.find_previous, FindPrevious),
             MenuItem::action(s.go_to_line, GoToLine),
+            MenuItem::action(s.search_web, SearchWeb),
             MenuItem::separator(),
             MenuItem::action(s.duplicate, Duplicate),
             MenuItem::action(s.join, Join),

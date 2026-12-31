@@ -32,6 +32,9 @@ impl Workspace {
 
     fn keep_session(&mut self, session: Arc<Session>, window: &Window, cx: &mut Context<Self>) {
         self.session = Some(session);
+        if !preferences::settings(cx).recovery {
+            self.forget_session(cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let saved = this.update(cx, |this, cx| this.save_session(cx));
@@ -57,6 +60,17 @@ impl Workspace {
         .detach();
     }
 
+    /// Empties what is stored; the tabs that are open stay open.
+    pub(super) fn forget_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.clone() {
+            self.session_saved = None;
+            self.session_turn += 1;
+            let turn = self.session_turn;
+            cx.background_spawn(async move { write_session(&session, turn, 0, Vec::new()) })
+                .detach();
+        }
+    }
+
     /// The tabs to save, unless nothing changed since the last time.
     fn session_changes(&mut self, cx: &App) -> Option<(u64, usize, Tabs)> {
         let tabs: Vec<_> = self.documents.iter().map(|d| d.to_tab(cx)).collect();
@@ -75,17 +89,24 @@ impl Workspace {
         let Some(session) = self.session.clone() else {
             return Task::ready(true);
         };
+        if !preferences::settings(cx).recovery {
+            return Task::ready(true);
+        }
         let Some((turn, active, tabs)) = self.session_changes(cx) else {
             return Task::ready(true);
         };
         cx.background_spawn(async move { write_session(&session, turn, active, tabs) })
     }
 
-    /// The same, before the program ends. False too when there is no session.
+    /// The same, before the program ends. False too when there is no
+    /// session, or the user does not want one.
     pub(super) fn save_session_now(&mut self, cx: &App) -> bool {
         let Some(session) = self.session.clone() else {
             return false;
         };
+        if !preferences::settings(cx).recovery {
+            return false;
+        }
         // A save may still be on its way in the background, and could fail.
         self.session_saved = None;
         match self.session_changes(cx) {

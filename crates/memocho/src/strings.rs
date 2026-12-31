@@ -1,6 +1,9 @@
 //! User-facing text, in Spanish and English.
 
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use memocho_core::Language;
 
 pub struct Strings {
     pub language: &'static str,
@@ -101,6 +104,51 @@ pub struct Strings {
     pub no_changes: &'static str,
     pub preview: &'static str,
     pub preview_too_large: &'static str,
+    pub settings: &'static str,
+    pub settings_item: &'static str,
+    pub settings_damaged: &'static str,
+    pub settings_unreadable: &'static str,
+    pub settings_not_saved: &'static str,
+    pub search_web: &'static str,
+    pub appearance: &'static str,
+    pub files: &'static str,
+    pub general: &'static str,
+    pub editor: &'static str,
+    pub theme: &'static str,
+    pub theme_system: &'static str,
+    pub theme_light: &'static str,
+    pub theme_dark: &'static str,
+    pub accent: &'static str,
+    pub accent_detail: &'static str,
+    pub accent_system: &'static str,
+    pub accent_custom: &'static str,
+    pub opacity: &'static str,
+    pub opacity_detail: &'static str,
+    pub opacity_missing: &'static str,
+    pub language_label: &'static str,
+    pub language_system: &'static str,
+    pub font: &'static str,
+    pub font_default: &'static str,
+    pub font_search: &'static str,
+    pub font_size: &'static str,
+    pub wrap_detail: &'static str,
+    pub line_numbers: &'static str,
+    pub highlight_line: &'static str,
+    pub indent: &'static str,
+    pub indent_tab: &'static str,
+    pub indent_spaces: &'static str,
+    pub new_files: &'static str,
+    pub recovery_label: &'static str,
+    pub recovery_detail: &'static str,
+    pub status_bar: &'static str,
+    pub search_engine: &'static str,
+    pub search_engine_detail: &'static str,
+    pub search_custom: &'static str,
+    pub search_url: &'static str,
+    pub search_url_detail: &'static str,
+    pub search_url_invalid: &'static str,
+    /// In the order of the swatches in the settings.
+    pub colors: [&'static str; 8],
     /// In the order of `encodings::GROUPS`.
     pub encoding_groups: [&'static str; 14],
 }
@@ -204,6 +252,59 @@ const ES: Strings = Strings {
     no_changes: "No hay cambios en el texto",
     preview: "Vista previa de Markdown",
     preview_too_large: "El documento es muy grande para la vista previa (más de 512 KB)",
+    settings: "Ajustes",
+    settings_item: "Ajustes…",
+    settings_damaged: "Los ajustes estaban dañados y se usan los de fábrica. El archivo anterior quedó en {}",
+    settings_unreadable: "No se pudieron leer los ajustes; los cambios no se guardarán",
+    settings_not_saved: "No se pudieron guardar los ajustes",
+    search_web: "Buscar en la web",
+    appearance: "Apariencia",
+    files: "Archivos",
+    general: "General",
+    editor: "Editor",
+    theme: "Tema",
+    theme_system: "Como el sistema",
+    theme_light: "Claro",
+    theme_dark: "Oscuro",
+    accent: "Color de acento",
+    accent_detail: "Para interruptores, botones y texto seleccionado",
+    accent_system: "Sistema",
+    accent_custom: "Otro color",
+    opacity: "Opacidad de la ventana",
+    opacity_detail: "Menos opacidad deja ver más lo que hay detrás, desenfocado",
+    opacity_missing: "No disponible: GNOME aún no desenfoca el fondo de las aplicaciones",
+    language_label: "Idioma",
+    language_system: "Como el sistema",
+    font: "Fuente",
+    font_default: "Predeterminada",
+    font_search: "Buscar fuente…",
+    font_size: "Tamaño",
+    wrap_detail: "Las líneas largas continúan abajo en lugar de salirse de la ventana",
+    line_numbers: "Números de línea",
+    highlight_line: "Resaltar la línea actual",
+    indent: "Sangría con Tab",
+    indent_tab: "Tabulador",
+    indent_spaces: "{} espacios",
+    new_files: "Para archivos nuevos",
+    recovery_label: "Recuperar la sesión",
+    recovery_detail: "Al volver a abrir Memocho regresan tus pestañas, también lo que no guardaste. Sin esto, se pregunta al cerrar",
+    status_bar: "Barra de estado",
+    search_engine: "Buscador",
+    search_engine_detail: "Para «Buscar en la web»",
+    search_custom: "Otro",
+    search_url: "Dirección del buscador",
+    search_url_detail: "Escribe %s donde va el texto; por ejemplo, https://ejemplo.com/buscar?q=%s",
+    search_url_invalid: "Falta https:// o el %s. Mientras tanto se usa DuckDuckGo",
+    colors: [
+        "Azul Memocho",
+        "Turquesa",
+        "Verde",
+        "Amarillo",
+        "Naranja",
+        "Rojo",
+        "Rosa",
+        "Morado",
+    ],
     encoding_groups: [
         "Occidental",
         "Japonés",
@@ -321,6 +422,59 @@ const EN: Strings = Strings {
     no_changes: "The text has no changes",
     preview: "Markdown Preview",
     preview_too_large: "The document is too large to preview (over 512 KB)",
+    settings: "Settings",
+    settings_item: "Settings…",
+    settings_damaged: "The settings were damaged, so the defaults are in use. The previous file is now {}",
+    settings_unreadable: "The settings could not be read; changes will not be saved",
+    settings_not_saved: "The settings could not be saved",
+    search_web: "Search the Web",
+    appearance: "Appearance",
+    files: "Files",
+    general: "General",
+    editor: "Editor",
+    theme: "Theme",
+    theme_system: "Same as system",
+    theme_light: "Light",
+    theme_dark: "Dark",
+    accent: "Accent color",
+    accent_detail: "For switches, buttons and selected text",
+    accent_system: "System",
+    accent_custom: "Another color",
+    opacity: "Window opacity",
+    opacity_detail: "Less opacity shows more of what is behind, blurred",
+    opacity_missing: "Not available: GNOME does not blur what is behind applications yet",
+    language_label: "Language",
+    language_system: "Same as system",
+    font: "Font",
+    font_default: "Default",
+    font_search: "Search fonts…",
+    font_size: "Size",
+    wrap_detail: "Long lines continue below instead of leaving the window",
+    line_numbers: "Line numbers",
+    highlight_line: "Highlight the current line",
+    indent: "Tab key inserts",
+    indent_tab: "A tab",
+    indent_spaces: "{} spaces",
+    new_files: "For new files",
+    recovery_label: "Recover the session",
+    recovery_detail: "Your tabs come back when you reopen Memocho, unsaved text included. Without it, closing asks",
+    status_bar: "Status bar",
+    search_engine: "Search engine",
+    search_engine_detail: "For “Search the Web”",
+    search_custom: "Other",
+    search_url: "Search engine address",
+    search_url_detail: "Write %s where the text goes; for example, https://example.com/search?q=%s",
+    search_url_invalid: "It lacks https:// or the %s. DuckDuckGo is in use meanwhile",
+    colors: [
+        "Memocho blue",
+        "Teal",
+        "Green",
+        "Yellow",
+        "Orange",
+        "Red",
+        "Pink",
+        "Purple",
+    ],
     encoding_groups: [
         "Western",
         "Japanese",
@@ -339,10 +493,24 @@ const EN: Strings = Strings {
     ],
 };
 
+static LANGUAGE: AtomicU8 = AtomicU8::new(Language::System as u8);
+
+pub fn set_language(language: Language) {
+    LANGUAGE.store(language as u8, Ordering::Relaxed);
+}
+
+pub fn strings() -> &'static Strings {
+    match LANGUAGE.load(Ordering::Relaxed) {
+        language if language == Language::Spanish as u8 => &ES,
+        language if language == Language::English as u8 => &EN,
+        _ => system(),
+    }
+}
+
 /// The language of the usual POSIX locale variables or, without them as when
 /// Finder opens the app, the system's. English when it is neither of ours.
-pub fn strings() -> &'static Strings {
-    static CURRENT: LazyLock<&Strings> = LazyLock::new(|| {
+fn system() -> &'static Strings {
+    static SYSTEM: LazyLock<&Strings> = LazyLock::new(|| {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .filter_map(|name| std::env::var(name).ok())
@@ -351,7 +519,7 @@ pub fn strings() -> &'static Strings {
             .unwrap_or_default();
         for_locale(&locale)
     });
-    *CURRENT
+    *SYSTEM
 }
 
 fn for_locale(locale: &str) -> &'static Strings {

@@ -4298,6 +4298,7 @@ dependencies = [
 name = "memocho"
 version = "0.0.1"
 dependencies = [
+ "ashpd 0.14.3",
  "chrono",
  "futures",
  "gpui-kit",

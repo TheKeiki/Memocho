@@ -4,6 +4,7 @@ mod compare;
 mod disk;
 mod preview;
 mod session;
+mod settings;
 mod status_bar;
 mod tools;
 
@@ -17,28 +18,27 @@ use gpui_kit::component::input::{Editor, InputEvent};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Rope, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, IconName, Rope, RopeExt as _, Sizable as _, TitleBar, WindowExt as _,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AsyncWindowContext, Context, EntityId, ExternalPaths, Focusable as _,
-    PathPromptOptions, PromptButton, PromptLevel, SharedString, Task, WeakEntity, Window, div, px,
-    transparent_black,
+    AnyElement, App, AsyncWindowContext, Bounds, ContentMask, Context, EntityId, ExternalPaths,
+    Focusable as _, PathPromptOptions, Pixels, PromptButton, PromptLevel, SharedString, Task,
+    WeakEntity, Window, canvas, div, fill, point, px, size, transparent_black,
 };
 use memocho_core::encoding::{Encoding, UTF_8};
 use memocho_core::{
-    DecodeError, Format, LineRisk, LoadError, OnDisk, SaveError, Session, Stamp, Tab as StoredTab,
-    line_risk,
+    DecodeError, Format, LineRisk, LoadError, OnDisk, SaveError, Session, Settings, Stamp,
+    Tab as StoredTab, line_risk,
 };
 
 use crate::actions::{self, *};
 use crate::document::{Document, new_editor, next_key};
 use crate::encodings;
 use crate::platform;
+use crate::preferences::{self, Preferences};
 use crate::strings::{fill_in, strings};
 use crate::watch::Watcher;
-
-const FONT_SIZE: f32 = 14.0;
 
 pub struct Workspace {
     /// Never empty.
@@ -50,6 +50,9 @@ pub struct Workspace {
     watcher: Option<Watcher>,
     go_to_line: Option<tools::GoToLineBar>,
     compare: Option<compare::Compare>,
+    settings: Option<settings::Screen>,
+    /// The settings that the documents follow by now.
+    applied: Settings,
     /// A look at the open files is on its way.
     checking: bool,
     /// Where to keep the open tabs. `None` until the previous ones are back.
@@ -69,6 +72,16 @@ struct Opened {
     stamp: Option<Stamp>,
 }
 
+impl Opened {
+    /// A new document, as the settings want them.
+    fn blank(cx: &App) -> Self {
+        Self {
+            format: preferences::settings(cx).format(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
@@ -84,16 +97,21 @@ impl Workspace {
             watcher: None,
             go_to_line: None,
             compare: None,
+            settings: None,
+            applied: preferences::settings(cx).clone(),
             checking: false,
             session: None,
             session_turn: 0,
             session_saved: None,
             session_failing: false,
         };
-        workspace.add_document(Opened::default(), window, cx);
+        workspace.add_document(Opened::blank(cx), window, cx);
+        cx.observe_global_in::<Preferences>(window, Self::apply_settings)
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.check_disk(window, cx);
+                preferences::refresh_accent(cx);
             }
         })
         .detach();
@@ -102,6 +120,15 @@ impl Workspace {
 
     fn active(&self) -> &Document {
         &self.documents[self.active]
+    }
+
+    /// Whether the text is on show and not something in its place.
+    fn shows_text(&self) -> bool {
+        self.compare.is_none() && self.settings.is_none()
+    }
+
+    fn text_size(&self, cx: &App) -> Pixels {
+        px(preferences::settings(cx).font_size * self.active().zoom as f32 / 100.)
     }
 
     fn index_of(&self, id: EntityId) -> Option<usize> {
@@ -116,6 +143,7 @@ impl Workspace {
         self.active = index.min(self.documents.len() - 1);
         self.go_to_line = None;
         self.compare = None;
+        self.settings = None;
         self.active()
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
@@ -145,7 +173,7 @@ impl Workspace {
         // The status bar follows the cursor.
         let moves = cx.observe(&editor, |_, _, cx| cx.notify());
         let key = next_key();
-        let document = Document {
+        let mut document = Document {
             saved: editor.read(cx).text().clone(),
             editor,
             path,
@@ -156,13 +184,16 @@ impl Workspace {
             text_key: key,
             saved_key: key,
             dirty: false,
-            wrap: false,
+            wrap: preferences::settings(cx).word_wrap,
             zoom: 100,
+            gap: None,
             saving: None,
             preview: None,
             writing: false,
             _changes: [changes, moves],
         };
+        let line_numbers = preferences::settings(cx).line_numbers;
+        document.show_line_numbers(line_numbers, window, cx);
         if replaces_blank {
             self.documents.clear();
         }
@@ -177,7 +208,7 @@ impl Workspace {
         };
         self.documents.remove(index);
         if self.documents.is_empty() {
-            self.add_document(Opened::default(), window, cx);
+            self.add_document(Opened::blank(cx), window, cx);
         } else {
             let active = self.active - usize::from(self.active > index);
             self.activate(active, window, cx);
@@ -472,7 +503,7 @@ impl Workspace {
     // Commands
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_document(Opened::default(), window, cx);
+        self.add_document(Opened::blank(cx), window, cx);
     }
 
     fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -563,11 +594,37 @@ impl Workspace {
         }
     }
 
+    /// A band across the window, under the editor and its line numbers.
+    fn render_current_line(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !preferences::settings(cx).highlight_line {
+            return None;
+        }
+        let editor = self.active().editor.clone();
+        let color = cx.theme().foreground.opacity(0.06);
+        // Painting comes after all the layout, so the editor already knows
+        // where its lines are in this frame.
+        let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            let editor = editor.read(cx);
+            let row = editor.text().offset_to_point(editor.cursor()).row;
+            if let Some(row) = editor.row_bounds(row) {
+                let band = Bounds::new(
+                    point(area.origin.x, row.origin.y),
+                    size(area.size.width, row.size.height),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                    window.paint_quad(fill(band, color));
+                });
+            }
+        };
+        Some(canvas(|_, _, _| {}, paint).absolute().size_full())
+    }
+
     fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.active();
         let state = actions::MenuState {
             wrap: document.wrap,
             changed: document.dirty,
+            selected: !document.editor.read(cx).selected_range().is_empty(),
             preview: document.is_markdown().then_some(document.preview.is_some()),
         };
         let focus = self.active().editor.read(cx).focus_handle(cx);
@@ -672,13 +729,20 @@ impl Render for Workspace {
         let editor = Editor::new(&document.editor)
             .appearance(false)
             .bordered(false)
-            .text_size(px(FONT_SIZE * document.zoom as f32 / 100.))
+            .text_size(self.text_size(cx))
+            .size_full();
+        let editor = div()
+            .relative()
             .size_full()
+            .children(self.render_current_line(cx))
+            .child(editor)
             .into_any_element();
-        let content = match &self.compare {
-            Some(compare) => self.render_compare(compare, cx),
-            None => self.render_with_preview(editor, cx),
+        let content = match (&self.settings, &self.compare) {
+            (Some(screen), _) => self.render_settings(screen, cx),
+            (None, Some(compare)) => self.render_compare(compare, cx),
+            (None, None) => self.render_with_preview(editor, cx),
         };
+        let status_bar = preferences::settings(cx).status_bar;
 
         div()
             .key_context(actions::CONTEXT)
@@ -698,6 +762,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_insert_date_time))
             .on_action(cx.listener(Self::on_toggle_compare))
             .on_action(cx.listener(Self::on_toggle_preview))
+            .on_action(cx.listener(Self::on_search_web))
+            .on_action(cx.listener(Self::on_toggle_settings))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
@@ -724,7 +790,7 @@ impl Render for Workspace {
             )
             .children(self.render_go_to_line(cx))
             .child(div().flex_1().min_h_0().child(content))
-            .child(self.render_status_bar(cx))
+            .when(status_bar, |this| this.child(self.render_status_bar(cx)))
     }
 }
 
@@ -759,7 +825,7 @@ async fn open_path(
         }
         Err(LoadError::Io(error)) if is_new_file(&error, &path) => Opened {
             path: Some(path.clone()),
-            ..Opened::default()
+            ..cx.update(|_, cx| Opened::blank(cx))?
         },
         Err(error) => {
             show_error(cx, s.cannot_open, &path, &describe_load(&error)).await;

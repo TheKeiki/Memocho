@@ -59,6 +59,7 @@ impl Workspace {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 this.go_to_line = None;
+                this.settings = None;
                 this.compare = Some(Compare {
                     id,
                     keys,
@@ -154,7 +155,7 @@ impl Workspace {
                         .soft_wrap(true)
                         .hunk_separator(DiffHunkSeparator::Metadata)
                         .bg(transparent_black())
-                        .text_size(px(FONT_SIZE * self.active().zoom as f32 / 100.))
+                        .text_size(self.text_size(cx))
                         .size_full(),
                 ),
             )

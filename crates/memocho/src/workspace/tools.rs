@@ -6,6 +6,7 @@ use gpui_kit::component::RopeExt as _;
 use gpui_kit::component::input::{Escape, Input, InputState, Position};
 use gpui_kit::{Entity, Subscription};
 use memocho_core::Edit;
+use url::form_urlencoded::byte_serialize;
 
 use super::*;
 use crate::clock;
@@ -90,7 +91,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.compare.is_none() {
+        if self.shows_text() {
             let editor = self.active().editor.clone();
             editor.update(cx, |editor, cx| editor.replace(clock::now(), window, cx));
         }
@@ -111,8 +112,23 @@ impl Workspace {
         self.find(false, cx);
     }
 
+    pub(super) fn on_search_web(&mut self, _: &SearchWeb, _: &mut Window, cx: &mut Context<Self>) {
+        /// Servers reject much longer addresses.
+        const MAX_CHARACTERS: usize = 1000;
+        let selected = self.active().editor.read(cx).selected_text().to_string();
+        let words: String = selected.trim().chars().take(MAX_CHARACTERS).collect();
+        if self.shows_text() && !words.is_empty() {
+            let words: String = byte_serialize(words.as_bytes()).collect();
+            let template = preferences::settings(cx).search_template();
+            cx.open_url(&template.trim().replace("%s", &words));
+        }
+    }
+
     /// Selects the next match of the last search, also with the bar closed.
     fn find(&mut self, next: bool, cx: &mut Context<Self>) {
+        if !self.shows_text() {
+            return;
+        }
         let editor = self.active().editor.clone();
         editor.update(cx, |editor, cx| {
             let found = if next {
@@ -133,6 +149,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.compare = None;
+        self.settings = None;
         let editor = self.active().editor.clone();
         editor.update(cx, |editor, cx| editor.close_search(cx));
         let lines = editor.read(cx).text().lines_len();

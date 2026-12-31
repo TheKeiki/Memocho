@@ -8,6 +8,7 @@ mod document;
 mod encodings;
 mod instance;
 mod platform;
+mod preferences;
 mod prompt;
 mod strings;
 mod watch;
@@ -17,12 +18,9 @@ use std::path::PathBuf;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui_kit::component::{Theme, TitleBar};
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    App, Bounds, Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
-    transparent_black,
-};
+use gpui_kit::{Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
 
 use instance::Launch;
 use memocho_core::Session;
@@ -30,35 +28,22 @@ use workspace::Workspace;
 
 const APP_ID: &str = "io.github.TheKeiki.Memocho";
 
-/// Follows the system's light or dark mode and leaves a single tinted surface.
-///
-/// GPUI Kit's window root always paints the theme background, so the tint has
-/// to live there; every surface above it must be see-through.
-fn apply_theme(tint: f32, window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
-    Theme::update(cx, |theme| {
-        theme.background = theme.background.opacity(tint);
-        theme.title_bar = transparent_black();
-        theme.tab_bar = transparent_black();
-        theme.tab_active = theme.foreground.opacity(0.08);
-    });
-}
-
 struct Arguments {
-    tint: f32,
+    tint: Option<f32>,
     paths: Vec<PathBuf>,
 }
 
 fn arguments() -> Option<Arguments> {
-    let mut tint = platform::default_tint();
+    let mut tint = None;
     let mut paths = Vec::new();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--tint" {
-            tint = args.next()?.to_str()?.parse().ok()?;
-            if !(0.0..=1.0).contains(&tint) {
+            let value = args.next()?.to_str()?.parse().ok()?;
+            if !(0.0..=1.0).contains(&value) {
                 return None;
             }
+            tint = Some(value);
         } else if arg == "--" {
             paths.extend(args.by_ref().map(PathBuf::from));
         } else {
@@ -104,10 +89,9 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::component::set_locale(strings::strings().language);
+        preferences::install(platform::settings_file(APP_ID), tint, cx);
         prompt::install(cx);
         actions::bind_keys(cx);
-        actions::set_menu_bar(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -118,16 +102,16 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_background: platform::window_background(tint),
+            window_background: platform::window_background(preferences::tint(cx)),
             window_decorations: Some(WindowDecorations::Client),
             window_min_size: Some(size(px(360.), px(240.))),
             app_id: Some(APP_ID.to_owned()),
             ..TitleBar::window_options()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            apply_theme(tint, window, cx);
+            preferences::apply(window, cx);
             window
-                .observe_window_appearance(move |window, cx| apply_theme(tint, window, cx))
+                .observe_window_appearance(preferences::apply)
                 .detach();
             cx.new(|cx| Workspace::new(window, cx))
         });
@@ -143,6 +127,7 @@ fn main() {
             let restored = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.watch(window, cx);
+                    preferences::show_notice(window, cx);
                     session.map(|folder| workspace.restore(Session::new(folder), window, cx))
                 })
             });

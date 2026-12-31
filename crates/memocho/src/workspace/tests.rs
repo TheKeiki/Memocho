@@ -18,6 +18,7 @@ fn start(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        preferences::install(None, None, cx);
         actions::bind_keys(cx);
     });
     let mut workspace = None;
@@ -865,4 +866,142 @@ fn large_texts(cx: &mut TestAppContext) {
             });
         });
     }
+}
+
+fn change_settings(cx: &mut VisualTestContext, edit: impl FnOnce(&mut Settings)) {
+    cx.update(|_, cx| preferences::change(cx, edit));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn settings_reach_the_open_documents(cx: &mut TestAppContext) {
+    use memocho_core::{Indent, NewEncoding};
+    let (f, cx) = start(cx);
+    let old = f.file("a.txt", "hola");
+    f.open(&[&old], cx);
+    press(cx, "secondary-n");
+    change_settings(cx, |s| {
+        s.word_wrap = true;
+        s.line_ending = LineEnding::CrLf;
+        s.encoding = NewEncoding::Utf16Le;
+        s.indent = Indent::Spaces(2);
+        s.line_numbers = true;
+        s.highlight_line = true;
+    });
+    f.workspace.read_with(cx, |w, _| {
+        assert!(w.documents.iter().all(|d| d.wrap && !d.dirty));
+        // The file keeps its own format.
+        assert_eq!(w.documents[0].format, Format::default());
+        let format = w.documents[1].format;
+        assert_eq!((format.encoding, format.bom), (UTF_16LE, true));
+        assert_eq!(format.line_ending, LineEnding::CrLf);
+    });
+    press(cx, "tab");
+    assert_eq!(f.text(cx), "  ");
+    press(cx, "secondary-n");
+    f.workspace.read_with(cx, |w, _| {
+        assert!(w.active().wrap);
+        assert_eq!(w.active().format.encoding, UTF_16LE);
+    });
+}
+
+#[gpui_kit::test]
+fn the_look_follows_the_settings(cx: &mut TestAppContext) {
+    use memocho_core::{Accent, Theme};
+    let (_f, cx) = start(cx);
+    let look = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let theme = cx.theme();
+            (
+                theme.is_dark(),
+                theme.primary,
+                theme.mono_font_family.clone(),
+            )
+        })
+    };
+    let font = look(cx).2;
+    let red: gpui_kit::Hsla = gpui_kit::rgb(0xFF0000).into();
+    change_settings(cx, |s| {
+        s.theme = Theme::Dark;
+        s.accent = Accent::Color(0xFF0000);
+        s.font = Some("No such font".into());
+    });
+    assert_eq!(look(cx), (true, red, font));
+    change_settings(cx, |s| s.theme = Theme::Light);
+    assert!(!look(cx).0);
+}
+
+#[gpui_kit::test]
+fn the_settings_take_the_place_of_the_text(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let open = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f.workspace.read_with(cx, |w, _| w.settings.is_some())
+    };
+    press(cx, "secondary-,");
+    assert!(open(cx));
+    cx.simulate_input("nada");
+    press(cx, "f5");
+    assert_eq!(f.text(cx), "");
+    // Every page can be drawn, also with the address of another search engine.
+    change_settings(cx, |s| s.search_engine = memocho_core::SearchEngine::Custom);
+    for page_ix in 0..4 {
+        f.workspace.update(cx, |w, cx| {
+            let state = w.settings.as_ref().unwrap().state();
+            state.update(cx, |state, cx| {
+                let index = gpui_kit::component::setting::SelectIndex {
+                    page_ix,
+                    group_ix: None,
+                };
+                state.set_selected_index(index, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+    press(cx, "escape");
+    assert!(!open(cx));
+    cx.simulate_input("hola");
+    assert_eq!(f.text(cx), "hola");
+}
+
+#[gpui_kit::test]
+fn without_recovery_nothing_is_kept_and_closing_asks(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    f.restore(cx);
+    cx.simulate_input("hola");
+    pass(cx, 8);
+    let stored = || Session::new(f.session()).restore().unwrap();
+    assert_eq!(stored().session.unwrap().tabs.len(), 1);
+    change_settings(cx, |s| s.recovery = false);
+    pass(cx, 8);
+    assert!(
+        stored()
+            .session
+            .is_none_or(|session| session.tabs.is_empty())
+    );
+    assert_eq!(f.text(cx), "hola");
+    cx.simulate_close();
+    answer(cx, strings().cancel);
+    assert!(is_open(cx));
+
+    change_settings(cx, |s| s.recovery = true);
+    pass(cx, 8);
+    assert_eq!(stored().session.unwrap().tabs.len(), 1);
+}
+
+#[gpui_kit::test]
+fn searching_the_web_for_the_selection(cx: &mut TestAppContext) {
+    let (_f, cx) = start(cx);
+    cx.simulate_input("¿qué & cómo?");
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-shift-e"
+    } else {
+        "ctrl-e"
+    };
+    press(cx, keys);
+    assert_eq!(cx.opened_url(), None);
+    press(cx, "secondary-a");
+    press(cx, keys);
+    let address = "https://duckduckgo.com/?q=%C2%BFqu%C3%A9+%26+c%C3%B3mo%3F";
+    assert_eq!(cx.opened_url().as_deref(), Some(address));
 }

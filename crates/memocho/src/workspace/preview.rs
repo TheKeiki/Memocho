@@ -60,6 +60,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.compare = None;
+        self.settings = None;
         let document = &mut self.documents[self.active];
         let too_large = document.editor.read(cx).text().len() > MAX_BYTES;
         if document.is_markdown() && document.preview.is_none() && too_large {
@@ -141,7 +142,7 @@ impl Workspace {
                     Target::Unknown => {}
                 },
             )
-            .text_size(px(FONT_SIZE * document.zoom as f32 / 100.))
+            .text_size(self.text_size(cx))
             .size_full();
         h_resizable(("split", id))
             .child(resizable_panel().child(editor))

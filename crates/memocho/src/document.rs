@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::future::Shared;
+use gpui_kit::base::input::{GutterColumn, GutterDecorationCollection};
 use gpui_kit::component::Rope;
 use gpui_kit::component::input::{EditorState, TabSize};
-use gpui_kit::{App, Context, Entity, EntityId, SharedString, Subscription, Task, Window};
-use memocho_core::{Format, OnDisk, Stamp, Tab};
+use gpui_kit::{App, Context, Entity, EntityId, SharedString, Subscription, Task, Window, px};
+use memocho_core::{Format, Indent, OnDisk, Settings, Stamp, Tab};
 
+use crate::preferences;
 use crate::strings::strings;
 
 const MIN_ZOOM: u32 = 10;
@@ -30,6 +32,8 @@ pub struct Document {
     pub dirty: bool,
     pub wrap: bool,
     pub zoom: u32,
+    /// Empty: it only makes room between the line numbers and the text.
+    pub gap: Option<GutterDecorationCollection>,
     /// The latest save, so that the next one waits for it.
     pub saving: Option<Shared<Task<bool>>>,
     /// The Markdown on show beside the editor.
@@ -55,6 +59,19 @@ impl Document {
             Some(name) => name.to_string_lossy().into_owned().into(),
             None => strings().untitled.into(),
         }
+    }
+
+    pub fn show_line_numbers(&mut self, show: bool, window: &mut Window, cx: &mut App) {
+        if let Some(gap) = self.gap.take_if(|_| !show) {
+            gap.dispose(cx);
+        }
+        let gap = &mut self.gap;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_line_number(show, window, cx);
+            if show && gap.is_none() {
+                *gap = Some(editor.create_gutter_decorations_collection(Vec::new(), cx));
+            }
+        });
     }
 
     pub fn is_markdown(&self) -> bool {
@@ -121,19 +138,30 @@ pub fn next_key() -> u64 {
 
 /// A plain-text editor: none of GPUI Kit's helpers for code.
 pub fn new_editor(text: String, window: &mut Window, cx: &mut Context<EditorState>) -> EditorState {
+    let settings = preferences::settings(cx).clone();
     let mut editor = EditorState::new(window, cx)
         .default_value(text)
-        .tab_size(TabSize {
-            tab_size: 4,
-            hard_tabs: true,
-        })
+        .tab_size(tab_size(&settings))
         .auto_close(false)
         .indent_guides(false)
         .folding(false)
         .searchable(true)
-        // The gutter needs an opaque fill to hide text scrolled under it, which
-        // would show as a band over the tint.
-        .line_number(false);
-    editor.set_soft_wrap(false, window, cx);
+        .line_number(false)
+        .gutter_decorations_width(px(4.))
+        .gutter_order([GutterColumn::Decorations, GutterColumn::LineNumbers]);
+    editor.set_soft_wrap(settings.word_wrap, window, cx);
     editor
+}
+
+pub fn tab_size(settings: &Settings) -> TabSize {
+    match settings.indent {
+        Indent::Tab => TabSize {
+            tab_size: 4,
+            hard_tabs: true,
+        },
+        Indent::Spaces(count) => TabSize {
+            tab_size: count.into(),
+            hard_tabs: false,
+        },
+    }
 }
