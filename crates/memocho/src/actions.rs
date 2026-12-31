@@ -1,12 +1,20 @@
 //! Commands, their shortcuts and the menus that list them.
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::base::input::{
     Copy, Cut, MoveLineDown, MoveLineUp, Paste, Redo, Replace, Search, SelectAll, Undo,
 };
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::{Action, App, Context, KeyBinding, Menu, MenuItem, OsAction, Window, actions};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Action, App, Context, KeyBinding, Menu, MenuItem, OsAction, SharedString, Window, actions, div,
+    px,
+};
 
 use crate::strings::strings;
+use crate::{platform, recent};
 
 /// Key context of the whole window.
 pub const CONTEXT: &str = "Memocho";
@@ -31,6 +39,7 @@ actions!(
     [
         NewTab,
         Open,
+        ClearRecent,
         Save,
         SaveAs,
         SaveAll,
@@ -63,6 +72,10 @@ actions!(
 #[derive(Action, Clone, Debug, PartialEq)]
 #[action(namespace = memocho, no_json)]
 pub struct GoToTab(pub usize);
+
+#[derive(Action, Clone, Debug, PartialEq)]
+#[action(namespace = memocho, no_json)]
+pub struct OpenRecent(pub PathBuf);
 
 pub fn bind_keys(cx: &mut App) {
     fn bind(cx: &mut App, keys: &'static str, action: impl Action + Clone + 'static) {
@@ -160,8 +173,10 @@ pub fn hamburger(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let s = strings();
-    menu.menu(s.new_tab, Box::new(NewTab))
-        .menu(s.open, Box::new(Open))
+    let menu = menu
+        .menu(s.new_item, Box::new(NewTab))
+        .menu(s.open, Box::new(Open));
+    recent_files(menu, window, cx)
         .separator()
         .menu(s.save, Box::new(Save))
         .menu(s.save_as, Box::new(SaveAs))
@@ -193,14 +208,66 @@ pub fn hamburger(
         })
         .separator()
         .menu(s.settings_item, Box::new(ToggleSettings))
-        .separator()
-        .menu(s.close_tab, Box::new(CloseTab))
-        .menu(s.quit, Box::new(Quit))
+}
+
+fn recent_files(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let s = strings();
+    let paths = recent::paths(cx).to_vec();
+    if paths.is_empty() {
+        return menu.menu_with_disabled(s.open_recent, Box::new(ClearRecent), true);
+    }
+    menu.submenu(s.open_recent, window, cx, move |menu, _, _| {
+        paths
+            .iter()
+            .fold(menu.max_w(px(460.)), |menu, path| {
+                let name = file_name(path);
+                let folder = path.parent().map(platform::short_path);
+                let folder: SharedString = folder.unwrap_or_default().display().to_string().into();
+                menu.menu_element(Box::new(OpenRecent(path.clone())), move |_, cx| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(260.))
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(folder.clone()),
+                        )
+                })
+            })
+            .separator()
+            .menu(s.clear_recent, Box::new(ClearRecent))
+    })
+}
+
+fn file_name(path: &Path) -> SharedString {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned().into()
 }
 
 /// The system menu bar; only macOS shows it.
 pub fn set_menu_bar(cx: &mut App) {
     let s = strings();
+    let mut recent: Vec<_> = recent::paths(cx)
+        .iter()
+        .map(|path| MenuItem::action(file_name(path), OpenRecent(path.clone())))
+        .collect();
+    if !recent.is_empty() {
+        recent.push(MenuItem::separator());
+        recent.push(MenuItem::action(s.clear_recent, ClearRecent));
+    }
     cx.set_menus([
         Menu::new("Memocho").items([
             MenuItem::action(s.settings_item, ToggleSettings),
@@ -208,8 +275,9 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::action(s.quit, Quit),
         ]),
         Menu::new(s.file).items([
-            MenuItem::action(s.new_tab, NewTab),
+            MenuItem::action(s.new_item, NewTab),
             MenuItem::action(s.open, Open),
+            MenuItem::submenu(Menu::new(s.open_recent).items(recent)),
             MenuItem::separator(),
             MenuItem::action(s.save, Save),
             MenuItem::action(s.save_as, SaveAs),

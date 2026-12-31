@@ -10,6 +10,7 @@ mod instance;
 mod platform;
 mod preferences;
 mod prompt;
+mod recent;
 mod strings;
 mod watch;
 mod workspace;
@@ -64,17 +65,20 @@ fn main() {
         std::process::exit(2);
     };
     let (requests, mut incoming) = mpsc::unbounded::<Vec<PathBuf>>();
-    let session = match instance::launch(APP_ID, &paths) {
+    let (session, recent) = match instance::launch(APP_ID, &paths) {
         Ok(Launch::HandedOver) => return,
         Ok(Launch::Primary(primary)) => {
             primary.listen(requests.clone());
-            platform::session_folder(APP_ID)
+            (
+                platform::session_folder(APP_ID),
+                platform::recent_file(APP_ID),
+            )
         }
-        // Better a second window than none, but it must not touch the session,
-        // which may belong to another process.
+        // Better a second window than none, but it must not touch the session
+        // or the recent files, which may belong to another process.
         Err(error) => {
             eprintln!("memocho: {error}");
-            None
+            (None, None)
         }
     };
 
@@ -90,6 +94,7 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         preferences::install(platform::settings_file(APP_ID), tint, cx);
+        recent::install(recent, cx);
         prompt::install(cx);
         actions::bind_keys(cx);
         cx.on_window_closed(|cx, _| {

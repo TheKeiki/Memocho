@@ -3,6 +3,7 @@
 mod edit;
 mod file;
 mod lines;
+mod recent;
 mod search;
 mod session;
 mod settings;
@@ -12,6 +13,7 @@ pub use edit::{Edit, duplicate, join, move_words};
 pub use encoding_rs as encoding;
 pub use file::{LoadError, Loaded, OnDisk, SaveError, Stamp, check, load, resolve, save};
 pub use lines::{LineRisk, line_risk};
+pub use recent::Recent;
 pub use search::SearchMode;
 pub use session::{Recovered, Restored, Session, Tab, Text};
 pub use settings::{

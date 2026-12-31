@@ -1,8 +1,9 @@
 //! The bar to find and replace. GPUI Kit has one, but it cannot take another
 //! search mode, so this one drives the same search from outside.
 
+use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, InputState, OutdentInline};
-use gpui_kit::component::{Disableable as _, Selectable as _};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _};
 use gpui_kit::{ClickEvent, Entity, Subscription};
 use memocho_core::SearchMode;
 
@@ -163,21 +164,31 @@ impl Workspace {
             matcher.label()
         };
 
-        let option = |id: &'static str, on: bool| {
-            Button::new(id)
-                .xsmall()
-                .compact()
-                .ghost()
-                .selected(on)
-                .toggled(on)
+        // The kit's own mark for what is on can hardly be seen on black.
+        let (light, dark) = (theme.foreground, theme.background.alpha(1.));
+        let marked = ButtonCustomVariant::new(cx)
+            .foreground(dark)
+            .hover(light.opacity(0.85))
+            .active(light.opacity(0.7));
+        let inverted = theme.is_dark();
+        let mark = move |button: Button, on: bool| {
+            if on && inverted {
+                button.custom(marked).bg(light).toggled(true)
+            } else {
+                button.ghost().selected(on).toggled(on)
+            }
         };
+        // These drawings are small for their size.
+        let symbol = |name: IconName| Icon::new(name).size(px(20.));
+        let option =
+            |id: &'static str, on: bool| mark(Button::new(id).small().compact().w(px(32.)), on);
         let options = div()
             .flex()
             .items_center()
             .gap_1()
             .child(
                 option("match-case", find.match_case)
-                    .icon(IconName::CaseSensitive)
+                    .child(symbol(IconName::CaseSensitive))
                     .tooltip(s.match_case)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.find.match_case = !this.find.match_case;
@@ -186,7 +197,7 @@ impl Workspace {
             )
             .child(
                 option("whole-word", find.whole_word)
-                    .icon(IconName::WholeWord)
+                    .child(symbol(IconName::WholeWord))
                     .tooltip(s.whole_word)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.find.whole_word = !this.find.whole_word;
@@ -203,7 +214,7 @@ impl Workspace {
             )
             .child(
                 option("regex", find.mode == SearchMode::Regex)
-                    .icon(IconName::Regex)
+                    .child(symbol(IconName::Regex))
                     .tooltip_with_action(s.regex, &ToggleRegex, Some(actions::FIND))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_mode(SearchMode::Regex, cx);
@@ -214,7 +225,6 @@ impl Workspace {
         let icon = |id: &'static str, icon, tooltip: &'static str, click: Click| {
             Button::new(id)
                 .ghost()
-                .xsmall()
                 .icon(icon)
                 .tooltip(tooltip)
                 .on_click(cx.listener(click))
@@ -259,7 +269,6 @@ impl Workspace {
         );
         let replace = |id: &'static str, label: &'static str, click: Click| {
             Button::new(id)
-                .small()
                 .flex_grow_1()
                 .label(label)
                 .disabled(!found)
@@ -267,12 +276,12 @@ impl Workspace {
         };
 
         // Both rows end in a column of the same width, so the fields line up.
-        let row = || div().flex().items_center().gap_2();
-        let field = |state| Input::new(state).small().focus_bordered(false);
-        let side = || row().flex_none().w(px(248.));
+        let row = || div().flex().flex_wrap().items_center().gap_2();
+        let field = |state| Input::new(state).focus_bordered(false);
+        let side = || row().flex_none().w(px(280.));
         let first = row()
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w(px(200.)).child(
                     field(&find.query)
                         .suffix(options)
                         .when(invalid, |input| input.border_color(theme.danger)),
@@ -280,7 +289,7 @@ impl Workspace {
             )
             .child(
                 side()
-                    .child(toggle.selected(find.replacing).toggled(find.replacing))
+                    .child(mark(toggle, find.replacing))
                     .child(previous.disabled(!found))
                     .child(next.disabled(!found))
                     .child(
@@ -294,7 +303,12 @@ impl Workspace {
                     .child(close),
             );
         let second = row()
-            .child(div().flex_1().min_w_0().child(field(&find.replacement)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .child(field(&find.replacement)),
+            )
             .child(
                 side()
                     .child(replace(
@@ -318,7 +332,7 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .flex_col()
-                .gap_1()
+                .gap_2()
                 .px_3()
                 .py_2()
                 .bg(theme.popover)

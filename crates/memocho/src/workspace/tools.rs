@@ -222,7 +222,6 @@ impl Workspace {
                 .child(
                     div().w(px(120.)).child(
                         Input::new(input)
-                            .small()
                             .focus_bordered(false)
                             .when(invalid, |input| input.border_color(theme.danger)),
                     ),
@@ -236,7 +235,6 @@ impl Workspace {
                 .child(
                     Button::new("close-go-to-line")
                         .ghost()
-                        .xsmall()
                         .icon(IconName::Close)
                         .tooltip(strings().close)
                         .on_click(cx.listener(|this, _, window, cx| {

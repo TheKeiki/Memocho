@@ -1,6 +1,6 @@
 //! Platform-specific window choices.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, WindowBackgroundAppearance};
 
@@ -47,8 +47,19 @@ pub fn session_folder(app_id: &str) -> Option<PathBuf> {
     Some(folder(app_id, "XDG_STATE_HOME", ".local/state")?.join("session"))
 }
 
+pub fn recent_file(app_id: &str) -> Option<PathBuf> {
+    Some(folder(app_id, "XDG_STATE_HOME", ".local/state")?.join("recent.json"))
+}
+
 pub fn settings_file(app_id: &str) -> Option<PathBuf> {
     Some(folder(app_id, "XDG_CONFIG_HOME", ".config")?.join("settings.json"))
+}
+
+/// With `~` for the home folder.
+pub fn short_path(path: &Path) -> PathBuf {
+    std::env::home_dir()
+        .and_then(|home| Some(Path::new("~").join(path.strip_prefix(home).ok()?)))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 fn folder(app_id: &str, variable: &str, default: &str) -> Option<PathBuf> {

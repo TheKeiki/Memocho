@@ -36,10 +36,10 @@ use memocho_core::{
 use crate::actions::{self, *};
 use crate::document::{Document, new_editor, next_key};
 use crate::encodings;
-use crate::platform;
 use crate::preferences::{self, Preferences};
 use crate::strings::{fill_in, strings};
 use crate::watch::Watcher;
+use crate::{platform, recent};
 use gpui_kit::base::input::{Replace, Search};
 
 pub struct Workspace {
@@ -539,6 +539,29 @@ impl Workspace {
         .detach();
     }
 
+    fn on_open_recent(
+        &mut self,
+        OpenRecent(path): &OpenRecent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let looked = path.clone();
+            // Opening a missing file would make a new one with that name.
+            let exists = cx.background_spawn(async move { looked.try_exists() });
+            if matches!(exists.await, Ok(false)) {
+                return cx.update(|window, cx| {
+                    recent::remove(&path, cx);
+                    let message = fill_in(strings().recent_missing, file_name(&path));
+                    window.push_notification(message, cx);
+                });
+            }
+            open_path(&this, path, cx).await
+        })
+        .detach();
+    }
+
     fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         self.save(self.active().id(), window, cx).detach();
     }
@@ -759,6 +782,8 @@ impl Render for Workspace {
             .key_context(actions::CONTEXT)
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_open_recent))
+            .on_action(cx.listener(|_, _: &ClearRecent, _, cx| recent::clear(cx)))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_save_all))
@@ -816,6 +841,7 @@ async fn open_path(
     let s = strings();
     let path = std::path::absolute(&path).unwrap_or(path);
     if this.update_in(cx, |this, window, cx| this.activate_open(&path, window, cx))? {
+        cx.update(|_, cx| recent::add(path, cx))?;
         return Ok(());
     }
 
@@ -848,8 +874,12 @@ async fn open_path(
     };
     this.update_in(cx, |this, window, cx| {
         // Opened by another request while this one was loading?
+        let exists = opened.stamp.is_some();
         if !this.activate_open(&path, window, cx) {
             this.add_document(opened, window, cx);
+        }
+        if exists {
+            recent::add(path, cx);
         }
     })
 }
@@ -917,6 +947,10 @@ async fn write_document(
             Ok(stamp) => {
                 return this.update(cx, |this, cx| {
                     if let Some(document) = this.document_mut(id) {
+                        // Not on every save, which would shuffle the list.
+                        if document.stamp.is_none() || document.path.as_ref() != Some(&path) {
+                            recent::add(path.clone(), cx);
+                        }
                         document.path = Some(path);
                         if document.format == format_before {
                             document.format = format;

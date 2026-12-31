@@ -19,6 +19,7 @@ fn start(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         preferences::install(None, None, cx);
+        recent::install(None, cx);
         actions::bind_keys(cx);
     });
     let mut workspace = None;
@@ -690,6 +691,38 @@ fn going_to_a_line(cx: &mut TestAppContext) {
     // The editor has the keyboard again.
     cx.simulate_input("x");
     assert!(f.text(cx).contains("xlínea"));
+}
+
+#[gpui_kit::test]
+fn recent_files(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    let missing = f.folder.path().join("c.txt");
+    let recent = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| recent::paths(cx).to_vec())
+    };
+    f.open(&[&a, &b, &missing], cx);
+    assert_eq!(recent(cx), [b.clone(), a.clone()]);
+    // It counts once it exists.
+    cx.simulate_input("c");
+    press(cx, "secondary-s");
+    assert_eq!(recent(cx), [missing.clone(), b.clone(), a.clone()]);
+
+    let open = |path: &Path, cx: &mut VisualTestContext| {
+        cx.dispatch_action(OpenRecent(path.to_owned()));
+        cx.run_until_parked();
+    };
+    open(&a, cx);
+    assert_eq!(f.tabs(cx), [">a.txt", "b.txt", "c.txt"]);
+    assert_eq!(recent(cx), [a.clone(), missing.clone(), b.clone()]);
+    press(cx, "secondary-w");
+    fs::remove_file(&a).unwrap();
+    open(&a, cx);
+    assert_eq!(f.tabs(cx), [">b.txt", "c.txt"]);
+    assert_eq!(recent(cx), [missing, b]);
+    cx.dispatch_action(ClearRecent);
+    assert!(recent(cx).is_empty());
 }
 
 #[gpui_kit::test]

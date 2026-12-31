@@ -150,9 +150,7 @@ impl Workspace {
                 .child(document.name())
                 .into_any_element();
         };
-        let shown = std::env::home_dir()
-            .and_then(|home| Some(Path::new("~").join(path.strip_prefix(home).ok()?)))
-            .unwrap_or_else(|| path.clone());
+        let shown = platform::short_path(&path);
         Button::new("path")
             .ghost()
             .xsmall()
