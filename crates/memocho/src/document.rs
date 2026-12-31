@@ -1,12 +1,13 @@
 //! One open document: its editor and what is known about its file.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::future::Shared;
 use gpui_kit::component::Rope;
 use gpui_kit::component::input::{EditorState, TabSize};
 use gpui_kit::{App, Context, Entity, EntityId, SharedString, Subscription, Task, Window};
-use memocho_core::Format;
+use memocho_core::{Format, OnDisk, Stamp, Tab};
 
 use crate::strings::strings;
 
@@ -17,6 +18,13 @@ pub struct Document {
     pub editor: Entity<EditorState>,
     pub path: Option<PathBuf>,
     pub format: Format,
+    pub saved_format: Format,
+    /// The file that `saved` came from. `None` if there was none.
+    pub stamp: Option<Stamp>,
+    pub on_disk: OnDisk,
+    /// Name the current text and the saved one; equal keys mean equal texts.
+    pub text_key: u64,
+    pub saved_key: u64,
     /// The text as it is on disk. Cloning a rope shares its contents.
     pub saved: Rope,
     pub dirty: bool,
@@ -24,7 +32,9 @@ pub struct Document {
     pub zoom: u32,
     /// The latest save, so that the next one waits for it.
     pub saving: Option<Shared<Task<bool>>>,
-    pub _changes: Subscription,
+    /// Our own program is changing the file right now.
+    pub writing: bool,
+    pub _changes: [Subscription; 2],
 }
 
 impl Document {
@@ -40,7 +50,39 @@ impl Document {
     }
 
     pub fn refresh_dirty(&mut self, cx: &App) {
-        self.dirty = *self.editor.read(cx).text() != self.saved;
+        // The format of a document without a file is only a choice for later.
+        let reformatted = self.path.is_some() && self.format != self.saved_format;
+        self.dirty = reformatted || *self.editor.read(cx).text() != self.saved;
+    }
+
+    /// The text on disk is now this one.
+    pub fn set_saved(&mut self, text: Rope, key: u64, format: Format, stamp: Stamp, cx: &App) {
+        self.saved = text;
+        self.saved_key = key;
+        self.saved_format = format;
+        self.stamp = Some(stamp);
+        self.on_disk = OnDisk::Same(self.stamp);
+        self.refresh_dirty(cx);
+    }
+
+    /// Everything needed to bring the tab back in another launch.
+    pub fn to_tab(&self, cx: &App) -> Tab<(u64, Rope)> {
+        let editor = self.editor.read(cx);
+        let selection = editor.selected_range();
+        Tab {
+            path: self.path.clone(),
+            format: self.format,
+            saved_format: self.saved_format,
+            stamp: self.stamp,
+            selection: (selection.start, selection.end),
+            scroll: (editor.scroll_offset().x.into(), editor.scroll_y_f64()),
+            wrap: self.wrap,
+            zoom: self.zoom,
+            texts: self.dirty.then(|| {
+                let current = (self.text_key, editor.text().clone());
+                ((self.saved_key, self.saved.clone()), current)
+            }),
+        }
     }
 
     /// Whether opening a file may take this document's place.
@@ -49,9 +91,17 @@ impl Document {
     }
 
     pub fn zoom_by(&mut self, steps: i32) {
-        let zoom = self.zoom.saturating_add_signed(steps * 10);
+        self.set_zoom(self.zoom.saturating_add_signed(steps * 10));
+    }
+
+    pub fn set_zoom(&mut self, zoom: u32) {
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     }
+}
+
+pub fn next_key() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// A plain-text editor: none of GPUI Kit's helpers for code.

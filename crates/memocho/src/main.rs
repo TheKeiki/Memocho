@@ -4,10 +4,12 @@
 
 mod actions;
 mod document;
+mod encodings;
 mod instance;
 mod platform;
 mod prompt;
 mod strings;
+mod watch;
 mod workspace;
 
 use std::path::PathBuf;
@@ -22,6 +24,7 @@ use gpui_kit::{
 };
 
 use instance::Launch;
+use memocho_core::Session;
 use workspace::Workspace;
 
 const APP_ID: &str = "io.github.TheKeiki.Memocho";
@@ -75,12 +78,19 @@ fn main() {
         std::process::exit(2);
     };
     let (requests, mut incoming) = mpsc::unbounded::<Vec<PathBuf>>();
-    match instance::launch(APP_ID, &paths) {
+    let session = match instance::launch(APP_ID, &paths) {
         Ok(Launch::HandedOver) => return,
-        Ok(Launch::Primary(primary)) => primary.listen(requests.clone()),
-        // Better a second window than none.
-        Err(error) => eprintln!("memocho: {error}"),
-    }
+        Ok(Launch::Primary(primary)) => {
+            primary.listen(requests.clone());
+            platform::session_folder(APP_ID)
+        }
+        // Better a second window than none, but it must not touch the session,
+        // which may belong to another process.
+        Err(error) => {
+            eprintln!("memocho: {error}");
+            None
+        }
+    };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // Files opened from Finder.
@@ -129,6 +139,15 @@ fn main() {
                     return;
                 }
             };
+            let restored = window.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.watch(window, cx);
+                    session.map(|folder| workspace.restore(Session::new(folder), window, cx))
+                })
+            });
+            if let Ok(Some(restored)) = restored {
+                restored.await;
+            }
             let mut request = Some(paths);
             while let Some(paths) = request {
                 let shown = window.update(cx, |_, window, cx| {

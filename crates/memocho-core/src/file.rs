@@ -1,21 +1,22 @@
 //! Reading and saving files without ever leaving a half-written one.
 
-use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Seek as _, Write};
+use std::io::{self, Read as _, Seek as _, Write};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use encoding_rs::Encoding;
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::text::{Format, decode, encode};
+use crate::text::{DecodeError, Format, Unencodable, decode, encode};
 
 #[derive(Debug)]
 pub enum LoadError {
     Io(io::Error),
     /// A folder, a device, a pipe…
     NotAFile,
-    NotUtf8,
+    Text(DecodeError),
 }
 
 impl From<io::Error> for LoadError {
@@ -25,33 +26,109 @@ impl From<io::Error> for LoadError {
 }
 
 #[derive(Debug)]
-pub struct SaveError {
-    pub source: io::Error,
-    /// A complete copy of the text, when the file itself may be damaged.
-    pub recovery: Option<PathBuf>,
+pub enum SaveError {
+    Io {
+        source: io::Error,
+        /// A complete copy of the text, when the file itself may be damaged.
+        recovery: Option<PathBuf>,
+    },
+    /// Nothing was written: the encoding lacks this character.
+    Unencodable(char),
 }
 
 impl From<io::Error> for SaveError {
     fn from(source: io::Error) -> Self {
-        Self {
+        Self::Io {
             source,
             recovery: None,
         }
     }
 }
 
-impl fmt::Display for SaveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.source.fmt(f)
+/// Tells whether a file is still the one that was read or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    modified: (i64, i64),
+    len: u64,
+    inode: u64,
+}
+
+impl From<&fs::Metadata> for Stamp {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            len: metadata.len(),
+            inode: metadata.ino(),
+        }
     }
 }
 
-pub fn load(path: &Path) -> Result<(String, Format), LoadError> {
-    // Checked before reading: a pipe would block and a device might never end.
+#[derive(Debug)]
+pub struct Loaded {
+    pub text: String,
+    pub format: Format,
+    pub stamp: Stamp,
+}
+
+/// Without an `encoding`, it is detected.
+pub fn load(path: &Path, encoding: Option<&'static Encoding>) -> Result<Loaded, LoadError> {
+    // Checked before opening: a pipe would block and a device might never end.
     if !fs::metadata(path)?.is_file() {
         return Err(LoadError::NotAFile);
     }
-    decode(fs::read(path)?).map_err(|_| LoadError::NotUtf8)
+    let mut file = File::open(path)?;
+    // Taken before reading, so that a change made meanwhile is noticed later.
+    let stamp = Stamp::from(&file.metadata()?);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let (text, format) = decode(&bytes, encoding).map_err(LoadError::Text)?;
+    Ok(Loaded {
+        text,
+        format,
+        stamp,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDisk {
+    /// As we left it. The stamp is new if only the date changed.
+    Same(Option<Stamp>),
+    Changed,
+    Missing,
+}
+
+/// Compares the file with the text it had when it was last read or written.
+/// A `stamp` of `None` means that there was no file.
+///
+/// `text` is only asked for when the file looks different.
+pub fn check(
+    path: &Path,
+    stamp: Option<Stamp>,
+    text: impl FnOnce() -> String,
+    format: Format,
+) -> OnDisk {
+    let current = match fs::metadata(path) {
+        Ok(metadata) => Stamp::from(&metadata),
+        Err(error) => {
+            use io::ErrorKind::{NotADirectory, NotFound};
+            let gone = matches!(error.kind(), NotFound | NotADirectory);
+            return if gone && stamp.is_some() {
+                OnDisk::Missing
+            } else {
+                OnDisk::Same(stamp)
+            };
+        }
+    };
+    if stamp == Some(current) {
+        return OnDisk::Same(stamp);
+    }
+    match load(path, Some(format.encoding)) {
+        // Text that was pasted and saved may still have its own CRLF here.
+        Ok(loaded) if loaded.format == format && loaded.text == text().replace("\r\n", "\n") => {
+            OnDisk::Same(Some(loaded.stamp))
+        }
+        _ => OnDisk::Changed,
+    }
 }
 
 /// The absolute path a save will really write to, following symbolic links even
@@ -87,9 +164,9 @@ fn parent_of(path: &Path) -> io::Result<&Path> {
 ///
 /// A rename would break hard links and can change the owner. Those files are
 /// overwritten in place instead, after leaving a complete copy elsewhere.
-pub fn save(path: &Path, text: &str, format: Format) -> Result<(), SaveError> {
+pub fn save(path: &Path, text: &str, format: Format) -> Result<Stamp, SaveError> {
     let path = resolve(path)?;
-    let bytes = encode(text, format);
+    let bytes = encode(text, format).map_err(|Unencodable(c)| SaveError::Unencodable(c))?;
     let folder = parent_of(&path)?;
 
     // Opening for writing respects read-only files, which a rename ignores.
@@ -129,11 +206,11 @@ fn write_synced(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn replace(temp: NamedTempFile, path: &Path, folder: &Path) -> io::Result<()> {
-    temp.persist(path).map_err(|error| error.error)?;
+fn replace(temp: NamedTempFile, path: &Path, folder: &Path) -> io::Result<Stamp> {
+    let file = temp.persist(path).map_err(|error| error.error)?;
     // The new text is already in place; some file systems cannot sync folders.
     File::open(folder).and_then(|folder| folder.sync_all()).ok();
-    Ok(())
+    Ok(Stamp::from(&file.metadata()?))
 }
 
 /// Makes `to` indistinguishable from `from` apart from its contents, or fails.
@@ -171,7 +248,7 @@ fn copy_xattrs(from: &File, to: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn overwrite(mut file: File, bytes: &[u8]) -> Result<(), SaveError> {
+fn overwrite(mut file: File, bytes: &[u8]) -> Result<Stamp, SaveError> {
     let mut copy = tempfile::Builder::new()
         .prefix("memocho-recovery-")
         .suffix(".txt")
@@ -181,10 +258,13 @@ fn overwrite(mut file: File, bytes: &[u8]) -> Result<(), SaveError> {
         .rewind()
         .and_then(|()| file.set_len(0))
         .and_then(|()| write_synced(&mut file, bytes));
-    result.map_err(|source| SaveError {
-        source,
-        recovery: copy.keep().ok().map(|(_, path)| path),
-    })
+    match result {
+        Ok(()) => Ok(Stamp::from(&file.metadata()?)),
+        Err(source) => Err(SaveError::Io {
+            source,
+            recovery: copy.keep().ok().map(|(_, path)| path),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +274,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     const LF: Format = Format {
+        encoding: encoding_rs::UTF_8,
         bom: false,
         line_ending: LineEnding::Lf,
     };
@@ -220,12 +301,15 @@ mod tests {
         let dir = folder();
         let path = dir.path().join("ñandú 日本.txt");
         let format = Format {
+            encoding: encoding_rs::UTF_8,
             bom: true,
             line_ending: LineEnding::CrLf,
         };
-        save(&path, "uno\ndos\n", format).unwrap();
+        let stamp = save(&path, "uno\ndos\n", format).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFuno\r\ndos\r\n");
-        assert_eq!(load(&path).unwrap(), ("uno\ndos\n".into(), format));
+        let loaded = load(&path, None).unwrap();
+        assert_eq!((&*loaded.text, loaded.format), ("uno\ndos\n", format));
+        assert_eq!(loaded.stamp, stamp);
         assert_eq!(names(dir.path()), ["ñandú 日本.txt"]);
     }
 
@@ -311,7 +395,10 @@ mod tests {
         fs::write(&locked, "old").unwrap();
         fs::set_permissions(&locked, Permissions::from_mode(0o444)).unwrap();
         let error = save(&locked, "new", LF).unwrap_err();
-        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            error,
+            SaveError::Io { source, .. } if source.kind() == io::ErrorKind::PermissionDenied
+        ));
         assert_eq!(fs::read(&locked).unwrap(), b"old");
         assert_eq!(names(dir.path()), ["locked"]);
 
@@ -334,7 +421,10 @@ mod tests {
         let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
         // /dev/full cannot be truncated, so only the write path is exercised.
         let error = overwrite(full, b"precious").unwrap_err();
-        let recovery = error.recovery.unwrap();
+        let SaveError::Io { recovery, .. } = error else {
+            panic!("{error:?}");
+        };
+        let recovery = recovery.unwrap();
         assert_eq!(fs::read(&recovery).unwrap(), b"precious");
         fs::remove_file(recovery).unwrap();
     }
@@ -342,16 +432,48 @@ mod tests {
     #[test]
     fn refuses_what_is_not_a_text_file() {
         let dir = folder();
-        assert!(matches!(load(dir.path()), Err(LoadError::NotAFile)));
+        assert!(matches!(load(dir.path(), None), Err(LoadError::NotAFile)));
         assert!(matches!(
-            load(Path::new("/dev/null")),
+            load(Path::new("/dev/null"), None),
             Err(LoadError::NotAFile)
         ));
         assert!(save(Path::new("/dev/null"), "x", LF).is_err());
-        let latin = dir.path().join("latin");
-        fs::write(&latin, b"a\xF1o").unwrap();
-        assert!(matches!(load(&latin), Err(LoadError::NotUtf8)));
-        let missing = load(&dir.path().join("missing"));
+        let missing = load(&dir.path().join("missing"), None);
         assert!(matches!(missing, Err(LoadError::Io(_))));
+    }
+
+    #[test]
+    fn an_unencodable_character_leaves_the_file_alone() {
+        let dir = folder();
+        let path = dir.path().join("latin");
+        fs::write(&path, b"a\xF1o").unwrap();
+        let loaded = load(&path, None).unwrap();
+        assert_eq!(loaded.text, "año");
+        let error = save(&path, "año 日", loaded.format).unwrap_err();
+        assert!(matches!(error, SaveError::Unencodable('日')));
+        assert_eq!(fs::read(&path).unwrap(), b"a\xF1o");
+    }
+
+    #[test]
+    fn notices_what_other_programs_do() {
+        let dir = folder();
+        let path = dir.path().join("file");
+        let uno = || "uno\n".to_owned();
+        assert_eq!(check(&path, None, String::new, LF), OnDisk::Same(None));
+        let stamp = Some(save(&path, "uno\n", LF).unwrap());
+        assert_eq!(check(&path, stamp, uno, LF), OnDisk::Same(stamp));
+
+        // Rewritten with the same contents.
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "uno\n").unwrap();
+        let OnDisk::Same(Some(touched)) = check(&path, stamp, uno, LF) else {
+            panic!("the contents are the same");
+        };
+
+        fs::write(&path, "uno\r\n").unwrap();
+        assert_eq!(check(&path, Some(touched), uno, LF), OnDisk::Changed);
+        assert_eq!(check(&path, None, String::new, LF), OnDisk::Changed);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(check(&path, stamp, uno, LF), OnDisk::Missing);
     }
 }

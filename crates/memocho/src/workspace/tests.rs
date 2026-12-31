@@ -1,0 +1,615 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use memocho_core::LineEnding;
+use memocho_core::encoding::{SHIFT_JIS, UTF_16LE, WINDOWS_1252};
+use std::time::Duration;
+
+use super::*;
+
+struct Fixture {
+    folder: tempfile::TempDir,
+    workspace: Entity<Workspace>,
+}
+
+fn start(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    // Saving and loading run on real threads and touch the real disk.
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        actions::bind_keys(cx);
+    });
+    let mut workspace = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(window, cx));
+        workspace = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.run_until_parked();
+    let fixture = Fixture {
+        folder: tempfile::tempdir().unwrap(),
+        workspace: workspace.unwrap(),
+    };
+    (fixture, cx)
+}
+
+impl Fixture {
+    fn file(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.folder.path().join(name);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn open(&self, paths: &[&Path], cx: &mut VisualTestContext) {
+        let paths = paths.iter().map(|path| path.to_path_buf()).collect();
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_paths(paths, window, cx).detach();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Tab names, with `*` after the unsaved ones and `>` before the active one.
+    fn tabs(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        self.workspace.read_with(cx, |workspace, _| {
+            let tabs = workspace.documents.iter().enumerate();
+            tabs.map(|(index, document)| {
+                let active = if index == workspace.active { ">" } else { "" };
+                let dirty = if document.dirty { "*" } else { "" };
+                format!("{active}{}{dirty}", document.name())
+            })
+            .collect()
+        })
+    }
+}
+
+/// `secondary` stands for Cmd on macOS and Ctrl elsewhere.
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    let key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.simulate_keystrokes(&keys.replace("secondary", key));
+}
+
+fn untitled(before: &str, after: &str) -> String {
+    format!("{before}{}{after}", strings().untitled)
+}
+
+fn is_open(cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    !cx.windows().is_empty()
+}
+
+fn answer(cx: &mut VisualTestContext, button: &str) {
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "nothing asked before {button:?}");
+    cx.simulate_prompt_answer(button);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn typing_marks_changes_and_undoing_clears_them(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.file("a.txt", "hola");
+    f.open(&[&path], cx);
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+    cx.simulate_input("ñ");
+    assert_eq!(f.tabs(cx), [">a.txt*"]);
+    press(cx, "secondary-z");
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+}
+
+#[gpui_kit::test]
+fn saving_keeps_bom_and_line_endings(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.file("a.txt", "\u{FEFF}uno\r\ndos\r\n");
+    f.open(&[&path], cx);
+    cx.simulate_input("x");
+    press(cx, "enter secondary-s");
+    cx.run_until_parked();
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, "\u{FEFF}x\r\nuno\r\ndos\r\n");
+}
+
+#[gpui_kit::test]
+fn a_new_document_asks_for_a_name(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("hola");
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(f.tabs(cx), [untitled(">", "*")]);
+
+    let path = f.folder.path().join("nueva.txt");
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection({
+        let path = path.clone();
+        move |_| Some(path)
+    });
+    cx.run_until_parked();
+    assert_eq!(f.tabs(cx), [">nueva.txt"]);
+    assert_eq!(fs::read(&path).unwrap(), b"hola");
+}
+
+#[gpui_kit::test]
+fn closing_a_changed_tab_asks(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let s = strings();
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    f.open(&[&a, &b], cx);
+    cx.simulate_input("x");
+    assert_eq!(f.tabs(cx), ["a.txt", ">b.txt*"]);
+
+    press(cx, "secondary-w");
+    answer(cx, s.cancel);
+    assert_eq!(f.tabs(cx), ["a.txt", ">b.txt*"]);
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+
+    press(cx, "secondary-w");
+    answer(cx, s.save);
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+    assert_eq!(fs::read(&b).unwrap(), b"xb");
+
+    cx.simulate_input("y");
+    press(cx, "secondary-w");
+    answer(cx, s.dont_save);
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    assert_eq!(fs::read(&a).unwrap(), b"a");
+
+    // An empty document stays.
+    press(cx, "secondary-w");
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    assert!(is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_failed_save_keeps_the_text_and_the_window(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (f, cx) = start(cx);
+    let s = strings();
+    let path = f.file("a.txt", "a");
+    f.open(&[&path], cx);
+    cx.simulate_input("x");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        return; // Running as root.
+    }
+    assert!(!cx.simulate_close());
+    answer(cx, s.save);
+    answer(cx, s.accept);
+    assert!(is_open(cx));
+    assert_eq!(f.tabs(cx), [">a.txt*"]);
+    assert_eq!(fs::read(&path).unwrap(), b"a");
+
+    // And it can be asked again.
+    assert!(!cx.simulate_close());
+    answer(cx, s.dont_save);
+    assert!(!is_open(cx));
+}
+
+#[gpui_kit::test]
+fn closing_the_window_with_several_changes(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let s = strings();
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    f.open(&[&a, &b], cx);
+    cx.simulate_input("x");
+    press(cx, "secondary-1");
+    cx.simulate_input("y");
+    assert_eq!(f.tabs(cx), [">a.txt*", "b.txt*"]);
+
+    assert!(!cx.simulate_close());
+    answer(cx, s.cancel);
+    assert!(is_open(cx));
+    assert!(!cx.simulate_close());
+    answer(cx, s.save_all);
+    assert!(!is_open(cx));
+    assert_eq!(fs::read(&a).unwrap(), b"ya");
+    assert_eq!(fs::read(&b).unwrap(), b"xb");
+}
+
+#[gpui_kit::test]
+fn an_unchanged_window_closes_right_away(cx: &mut TestAppContext) {
+    let (_f, cx) = start(cx);
+    assert!(cx.simulate_close());
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui_kit::test]
+fn opening_an_open_file_shows_its_tab(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    let link = f.folder.path().join("link.txt");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    f.open(&[&a, &b, &link], cx);
+    assert_eq!(f.tabs(cx), [">a.txt", "b.txt"]);
+}
+
+#[gpui_kit::test]
+fn saving_over_a_file_open_in_another_tab_is_refused(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    f.open(&[&a, &b], cx);
+    press(cx, "secondary-shift-s");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection({
+        let a = a.clone();
+        move |_| Some(a)
+    });
+    answer(cx, strings().accept);
+    assert_eq!(f.tabs(cx), ["a.txt", ">b.txt"]);
+    assert_eq!(fs::read(&a).unwrap(), b"a");
+}
+
+#[gpui_kit::test]
+fn files_that_cannot_be_opened(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let s = strings();
+    let image = f.file("image.png", b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR");
+    f.open(&[&image], cx);
+    answer(cx, s.accept);
+    f.open(&[f.folder.path()], cx);
+    answer(cx, s.accept);
+    let freezing = f.file("freezing.txt", "日".repeat(1_000_000));
+    f.open(&[&freezing], cx);
+    answer(cx, s.accept);
+    let slow = f.file("slow.txt", "a".repeat(30_000));
+    f.open(&[&slow], cx);
+    answer(cx, s.cancel);
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    f.open(&[&slow], cx);
+    answer(cx, s.open_anyway);
+    assert_eq!(f.tabs(cx), [">slow.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_missing_file_becomes_a_new_one(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.folder.path().join("pendiente.txt");
+    f.open(&[&path], cx);
+    assert_eq!(f.tabs(cx), [">pendiente.txt"]);
+    assert!(!path.exists());
+    cx.simulate_input("x");
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+}
+
+#[gpui_kit::test]
+fn tabs_zoom_and_wrap(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.txt", "a"), f.file("b.txt", "b"));
+    f.open(&[&a, &b], cx);
+    press(cx, "secondary-t");
+    assert_eq!(f.tabs(cx), ["a.txt", "b.txt", &untitled(">", "")]);
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(f.tabs(cx)[0], ">a.txt");
+    cx.simulate_keystrokes("ctrl-shift-tab ctrl-shift-tab");
+    assert_eq!(f.tabs(cx)[1], ">b.txt");
+    f.workspace.update(cx, |w, cx| w.reorder(1, 0, cx));
+    assert_eq!(f.tabs(cx)[..2], [">b.txt", "a.txt"]);
+
+    let state = |f: &Fixture, cx: &mut VisualTestContext| {
+        f.workspace
+            .read_with(cx, |w, _| (w.active().zoom, w.active().wrap))
+    };
+    press(cx, "secondary-= secondary-= alt-z");
+    assert_eq!(state(&f, cx), (120, true));
+    press(cx, "secondary-0 secondary-- alt-z");
+    assert_eq!(state(&f, cx), (90, false));
+}
+
+#[gpui_kit::test]
+fn enter_keeps_the_indentation(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("(b");
+    let text = f
+        .workspace
+        .read_with(cx, |w, cx| w.active().editor.read(cx).text().to_string());
+    assert_eq!(text, "\ta\n\t(b");
+}
+
+impl Fixture {
+    /// Another launch with the same session folder; `cx` moves to its window.
+    fn relaunch<'a>(&mut self, cx: &'a mut VisualTestContext) -> &'a mut VisualTestContext {
+        let mut workspace = None;
+        let window = cx.cx.add_window(|window, cx| {
+            let view = cx.new(|cx| Workspace::new(window, cx));
+            workspace = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        self.workspace = workspace.unwrap();
+        let cx = VisualTestContext::from_window(window.into(), &cx.cx).into_mut();
+        self.restore(cx);
+        cx
+    }
+
+    fn restore(&self, cx: &mut VisualTestContext) {
+        let session = Session::new(self.session());
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.restore(session, window, cx).detach();
+        });
+        cx.run_until_parked();
+    }
+
+    fn session(&self) -> PathBuf {
+        self.folder.path().join("state/session")
+    }
+
+    fn text(&self, cx: &mut VisualTestContext) -> String {
+        self.workspace
+            .read_with(cx, |w, cx| w.active().editor.read(cx).text().to_string())
+    }
+
+    fn on_disk(&self, cx: &mut VisualTestContext) -> OnDisk {
+        self.workspace
+            .update_in(cx, |w, window, cx| w.check_disk(window, cx));
+        pass(cx, 1);
+        self.workspace.read_with(cx, |w, _| w.active().on_disk)
+    }
+}
+
+fn pass(cx: &mut VisualTestContext, seconds: u64) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_crash_loses_only_the_last_seconds(cx: &mut TestAppContext) {
+    let (mut f, cx) = start(cx);
+    f.restore(cx);
+    let (a, b) = (f.file("a.txt", "a\r\n"), f.file("b.txt", "b"));
+    f.open(&[&a, &b], cx);
+    cx.simulate_input("sin guardar ");
+    press(cx, "secondary-= alt-z");
+    press(cx, "secondary-t");
+    cx.simulate_input("nota suelta 日本");
+    press(cx, "secondary-2");
+    pass(cx, 8);
+    // Typed after the last session save: this is what a crash loses.
+    cx.simulate_input("tarde");
+
+    let cx = f.relaunch(cx);
+    assert_eq!(f.tabs(cx), ["a.txt", ">b.txt*", untitled("", "*").as_str()]);
+    assert_eq!(f.text(cx), "sin guardar b");
+    let (cursor, zoom, wrap) = f.workspace.read_with(cx, |w, cx| {
+        let document = w.active();
+        let cursor = document.editor.read(cx).cursor();
+        (cursor, document.zoom, document.wrap)
+    });
+    assert_eq!((cursor, zoom, wrap), (12, 110, true));
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&b).unwrap(), b"sin guardar b");
+    press(cx, "secondary-3");
+    assert_eq!(f.text(cx), "nota suelta 日本");
+}
+
+#[gpui_kit::test]
+fn closing_with_a_session_keeps_everything_without_asking(cx: &mut TestAppContext) {
+    let (mut f, cx) = start(cx);
+    f.restore(cx);
+    cx.simulate_input("pendiente");
+    assert!(cx.simulate_close());
+    assert!(!cx.has_pending_prompt());
+    let cx = f.relaunch(cx);
+    assert_eq!(f.tabs(cx), [untitled(">", "*")]);
+    assert_eq!(f.text(cx), "pendiente");
+
+    // A tab closed on purpose does not come back.
+    press(cx, "secondary-w");
+    answer(cx, strings().dont_save);
+    assert!(cx.simulate_close());
+    let cx = f.relaunch(cx);
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    assert_eq!(f.text(cx), "");
+}
+
+#[gpui_kit::test]
+fn closing_asks_when_the_session_cannot_be_saved(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    f.restore(cx);
+    // A file where the folder should go.
+    fs::remove_dir_all(f.folder.path().join("state")).unwrap();
+    f.file("state", "");
+    cx.simulate_input("x");
+    assert!(!cx.simulate_close());
+    answer(cx, strings().cancel);
+    assert!(is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_damaged_session_is_kept_aside(cx: &mut TestAppContext) {
+    let (mut f, cx) = start(cx);
+    f.restore(cx);
+    cx.simulate_input("valioso");
+    assert!(cx.simulate_close());
+    fs::write(f.session().join("session.json"), "{").unwrap();
+    let cx = f.relaunch(cx);
+    answer(cx, strings().accept);
+    assert_eq!(f.tabs(cx), [untitled(">", "")]);
+    let aside = f.folder.path().join("state/session-damaged-1");
+    let texts = fs::read_dir(aside).unwrap();
+    let mut texts = texts.map(|entry| fs::read(entry.unwrap().path()).unwrap());
+    assert!(texts.any(|text| text == b"valioso"));
+}
+
+#[gpui_kit::test]
+fn files_that_change_or_vanish_between_launches(cx: &mut TestAppContext) {
+    let (mut f, cx) = start(cx);
+    f.restore(cx);
+    let paths = ["a.txt", "b.txt", "c.txt"].map(|name| f.file(name, name));
+    f.open(&paths.each_ref().map(PathBuf::as_path), cx);
+    cx.simulate_input("mío ");
+    assert!(cx.simulate_close());
+    fs::remove_file(&paths[0]).unwrap();
+    fs::write(&paths[1], "nuevo").unwrap();
+    fs::write(&paths[2], "ajeno").unwrap();
+
+    let cx = f.relaunch(cx);
+    pass(cx, 1);
+    assert_eq!(f.tabs(cx), ["b.txt", ">c.txt*"]);
+    assert_eq!(f.text(cx), "mío c.txt");
+    assert_eq!(f.on_disk(cx), OnDisk::Changed);
+    press(cx, "secondary-s");
+    answer(cx, strings().cancel);
+    assert_eq!(fs::read(&paths[2]).unwrap(), b"ajeno");
+    press(cx, "secondary-s");
+    answer(cx, strings().overwrite);
+    assert_eq!(fs::read(&paths[2]).unwrap(), "mío c.txt".as_bytes());
+    assert_eq!(f.tabs(cx), ["b.txt", ">c.txt"]);
+    press(cx, "secondary-1");
+    assert_eq!(f.text(cx), "nuevo");
+}
+
+#[gpui_kit::test]
+fn changes_by_other_programs(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let s = strings();
+    let path = f.file("a.txt", "uno");
+    f.open(&[&path], cx);
+    assert!(matches!(f.on_disk(cx), OnDisk::Same(_)));
+    fs::write(&path, "dos").unwrap();
+    assert_eq!(f.on_disk(cx), OnDisk::Changed);
+    press(cx, "secondary-shift-r");
+    cx.run_until_parked();
+    assert_eq!(
+        (f.text(cx), f.tabs(cx)),
+        ("dos".into(), vec![">a.txt".into()])
+    );
+    assert!(matches!(f.on_disk(cx), OnDisk::Same(_)));
+
+    // With changes of our own it asks, and undo brings them back.
+    cx.simulate_input("mi ");
+    press(cx, "secondary-shift-r");
+    answer(cx, s.cancel);
+    assert_eq!(f.text(cx), "mi dos");
+    press(cx, "secondary-shift-r");
+    answer(cx, s.discard_and_reload);
+    assert_eq!(
+        (f.text(cx), f.tabs(cx)),
+        ("dos".into(), vec![">a.txt".into()])
+    );
+    press(cx, "secondary-z");
+    assert_eq!(
+        (f.text(cx), f.tabs(cx)),
+        ("mi dos".into(), vec![">a.txt*".into()])
+    );
+
+    fs::remove_file(&path).unwrap();
+    assert_eq!(f.on_disk(cx), OnDisk::Missing);
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"mi dos");
+    assert!(matches!(f.on_disk(cx), OnDisk::Same(_)));
+
+    // A new document whose name someone else took meanwhile.
+    let later = f.folder.path().join("later.txt");
+    f.open(&[&later], cx);
+    cx.simulate_input("x");
+    fs::write(&later, "ajeno").unwrap();
+    press(cx, "secondary-s");
+    answer(cx, s.cancel);
+    assert_eq!(fs::read(&later).unwrap(), b"ajeno");
+}
+
+#[gpui_kit::test]
+fn other_encodings(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let s = strings();
+    let path = f.file("latin.txt", b"a\xF1o");
+    f.open(&[&path], cx);
+    assert_eq!(f.text(cx), "año");
+    cx.simulate_input("ü");
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"\xFCa\xF1o");
+
+    cx.simulate_input("日");
+    press(cx, "secondary-s");
+    answer(cx, s.cancel);
+    assert_eq!(f.tabs(cx), [">latin.txt*"]);
+    assert_eq!(fs::read(&path).unwrap(), b"\xFCa\xF1o");
+    press(cx, "secondary-s");
+    answer(cx, s.save_as_utf8);
+    assert_eq!(f.tabs(cx), [">latin.txt"]);
+    assert_eq!(fs::read(&path).unwrap(), "ü日año".as_bytes());
+
+    let save_with = |f: &Fixture, encoding, bom, cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, window, cx| {
+            w.save_with(w.active().id(), encoding, bom, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    save_with(&f, UTF_16LE, true, cx);
+    assert!(fs::read(&path).unwrap().starts_with(b"\xFF\xFE\xFC\0"));
+
+    // Read the wrong way and then the right one.
+    let japanese = f.file("sjis.txt", SHIFT_JIS.encode("日本").0);
+    f.open(&[&japanese], cx);
+    for (encoding, text) in [(WINDOWS_1252, "“ú–{"), (SHIFT_JIS, "日本")] {
+        f.workspace.update_in(cx, |w, window, cx| {
+            let read_as = disk::ReadAs::Encoding(encoding);
+            w.reload(w.active().id(), read_as, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(f.text(cx), text);
+        assert!(!f.tabs(cx)[1].ends_with('*'));
+    }
+}
+
+#[gpui_kit::test]
+fn line_endings_and_reverting(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.file("a.txt", "a\nb\n");
+    f.open(&[&path], cx);
+    let set = |f: &Fixture, line_ending, cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, _, cx| {
+            w.set_line_ending(w.active().id(), line_ending, cx);
+        });
+    };
+    set(&f, LineEnding::CrLf, cx);
+    assert_eq!(f.tabs(cx), [">a.txt*"]);
+    set(&f, LineEnding::Lf, cx);
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+    set(&f, LineEnding::CrLf, cx);
+    press(cx, "secondary-s");
+    cx.run_until_parked();
+    assert_eq!(f.tabs(cx), [">a.txt"]);
+    assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\r\n");
+
+    set(&f, LineEnding::Cr, cx);
+    cx.simulate_input("x");
+    f.workspace.update_in(cx, |w, window, cx| {
+        w.revert(w.active().id(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        (f.text(cx), f.tabs(cx)),
+        ("a\nb\n".into(), vec![">a.txt".into()])
+    );
+}
+
+#[gpui_kit::test]
+fn the_status_bar_counts_characters(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    cx.simulate_input("uno\nñandú😀");
+    let position = |cx: &mut VisualTestContext| f.workspace.read_with(cx, |w, cx| w.position(cx));
+    let s = strings();
+    let at = |line, column| fill_in(&fill_in(s.position, line), column);
+    assert_eq!(position(cx), at(2, 7));
+    press(cx, "shift-left shift-left");
+    let selected = fill_in(s.selected, 2);
+    assert_eq!(position(cx), format!("{} {selected}", at(2, 5)));
+}

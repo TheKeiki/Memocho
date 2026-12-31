@@ -34,7 +34,7 @@ fn a_killed_save_leaves_a_whole_file() {
         thread::sleep(Duration::from_millis(15 + round));
         child.kill().unwrap();
         child.wait().unwrap();
-        let (text, _) = load(&path).unwrap();
+        let text = load(&path, None).unwrap().text;
         assert!(text == a || text == b, "damaged in round {round}");
     }
 }

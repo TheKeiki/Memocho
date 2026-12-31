@@ -37,6 +37,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        Reload,
         Quit
     ]
 );
@@ -58,6 +59,7 @@ pub fn bind_keys(cx: &mut App) {
     bind(cx, main_key!("o"), Open);
     bind(cx, main_key!("s"), Save);
     bind(cx, main_key!("shift-s"), SaveAs);
+    bind(cx, main_key!("shift-r"), Reload);
     bind(cx, main_key!("w"), CloseTab);
     bind(cx, "ctrl-tab", NextTab);
     bind(cx, "ctrl-shift-tab", PreviousTab);
@@ -93,6 +95,7 @@ pub fn hamburger(menu: PopupMenu, wrap: bool) -> PopupMenu {
         .menu(s.save, Box::new(Save))
         .menu(s.save_as, Box::new(SaveAs))
         .menu(s.save_all, Box::new(SaveAll))
+        .menu(s.reload, Box::new(Reload))
         .separator()
         .menu_with_check(s.word_wrap, wrap, Box::new(ToggleWrap))
         .menu(s.zoom_in, Box::new(ZoomIn))
@@ -115,6 +118,7 @@ pub fn set_menu_bar(cx: &mut App) {
             MenuItem::action(s.save, Save),
             MenuItem::action(s.save_as, SaveAs),
             MenuItem::action(s.save_all, SaveAll),
+            MenuItem::action(s.reload, Reload),
             MenuItem::separator(),
             MenuItem::action(s.close_tab, CloseTab),
         ]),

@@ -1,7 +1,12 @@
 //! The window: tabs in the title bar and the active document below.
 
+mod disk;
+mod session;
+mod status_bar;
+
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use futures::FutureExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,12 +22,18 @@ use gpui_kit::{
     PathPromptOptions, PromptButton, PromptLevel, SharedString, Task, WeakEntity, Window, div, px,
     transparent_black,
 };
-use memocho_core::{Format, LineRisk, LoadError, SaveError, line_risk};
+use memocho_core::encoding::{Encoding, UTF_8};
+use memocho_core::{
+    DecodeError, Format, LineRisk, LoadError, OnDisk, SaveError, Session, Stamp, Tab as StoredTab,
+    line_risk,
+};
 
 use crate::actions::{self, *};
-use crate::document::{Document, new_editor};
+use crate::document::{Document, new_editor, next_key};
+use crate::encodings;
 use crate::platform;
 use crate::strings::{fill_in, strings};
+use crate::watch::Watcher;
 
 const FONT_SIZE: f32 = 14.0;
 
@@ -33,6 +44,24 @@ pub struct Workspace {
     /// Whether the user is being asked about unsaved changes.
     asking: bool,
     title: SharedString,
+    watcher: Option<Watcher>,
+    /// A look at the open files is on its way.
+    checking: bool,
+    /// Where to keep the open tabs. `None` until the previous ones are back.
+    session: Option<Arc<Session>>,
+    session_turn: u64,
+    /// What the last session saved had, with the keys of its texts.
+    session_saved: Option<(usize, Vec<StoredTab<u64>>)>,
+    session_failing: bool,
+}
+
+/// A document about to get its tab.
+#[derive(Default)]
+struct Opened {
+    path: Option<PathBuf>,
+    text: String,
+    format: Format,
+    stamp: Option<Stamp>,
 }
 
 impl Workspace {
@@ -47,8 +76,20 @@ impl Workspace {
             active: 0,
             asking: false,
             title: SharedString::default(),
+            watcher: None,
+            checking: false,
+            session: None,
+            session_turn: 0,
+            session_saved: None,
+            session_failing: false,
         };
-        workspace.add_document(None, String::new(), Format::default(), window, cx);
+        workspace.add_document(Opened::default(), window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_disk(window, cx);
+            }
+        })
+        .detach();
         workspace
     }
 
@@ -72,14 +113,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn add_document(
-        &mut self,
-        path: Option<PathBuf>,
-        text: String,
-        format: Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn add_document(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let Opened {
+            path,
+            text,
+            format,
+            stamp,
+        } = opened;
         let replaces_blank =
             path.is_some() && self.documents.len() == 1 && self.documents[0].is_blank(cx);
         let editor = cx.new(|cx| new_editor(text, window, cx));
@@ -87,26 +127,37 @@ impl Workspace {
             if matches!(event, InputEvent::Change)
                 && let Some(document) = this.document_mut(editor.entity_id())
             {
+                document.text_key = next_key();
                 document.refresh_dirty(cx);
                 cx.notify();
             }
         });
+        // The status bar follows the cursor.
+        let moves = cx.observe(&editor, |_, _, cx| cx.notify());
+        let key = next_key();
         let document = Document {
             saved: editor.read(cx).text().clone(),
             editor,
             path,
             format,
+            saved_format: format,
+            stamp,
+            on_disk: OnDisk::Same(stamp),
+            text_key: key,
+            saved_key: key,
             dirty: false,
             wrap: false,
             zoom: 100,
             saving: None,
-            _changes: changes,
+            writing: false,
+            _changes: [changes, moves],
         };
         if replaces_blank {
             self.documents.clear();
         }
         self.documents.push(document);
         self.activate(self.documents.len() - 1, window, cx);
+        self.update_watcher();
     }
 
     fn remove(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,11 +166,12 @@ impl Workspace {
         };
         self.documents.remove(index);
         if self.documents.is_empty() {
-            self.add_document(None, String::new(), Format::default(), window, cx);
+            self.add_document(Opened::default(), window, cx);
         } else {
             let active = self.active - usize::from(self.active > index);
             self.activate(active, window, cx);
         }
+        self.update_watcher();
     }
 
     fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -172,14 +224,34 @@ impl Workspace {
 
     /// Resolves to whether the document ended up on disk.
     fn save(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        match self.document_mut(id).map(|document| document.path.clone()) {
-            Some(Some(path)) => self.write(id, path, window, cx),
-            Some(None) => self.save_as(id, window, cx),
+        let format = self.document_mut(id).map(|document| document.format);
+        match format {
+            Some(format) => self.save_in(id, format, window, cx),
             None => Task::ready(false),
         }
     }
 
-    fn save_as(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    fn save_in(
+        &mut self,
+        id: EntityId,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        match self.document_mut(id).map(|document| document.path.clone()) {
+            Some(Some(path)) => self.write(id, path, format, window, cx),
+            Some(None) => self.save_as(id, format, window, cx),
+            None => Task::ready(false),
+        }
+    }
+
+    fn save_as(
+        &mut self,
+        id: EntityId,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let Some(document) = self.document_mut(id) else {
             return Task::ready(false);
         };
@@ -210,7 +282,9 @@ impl Workspace {
                 show_error(cx, s.cannot_save, &path, s.already_open_elsewhere).await;
                 return false;
             }
-            match this.update_in(cx, |this, window, cx| this.write(id, path, window, cx)) {
+            match this.update_in(cx, |this, window, cx| {
+                this.write(id, path, format, window, cx)
+            }) {
                 Ok(write) => write.await,
                 Err(_) => false,
             }
@@ -221,6 +295,7 @@ impl Workspace {
         &mut self,
         id: EntityId,
         path: PathBuf,
+        format: Format,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
@@ -234,7 +309,16 @@ impl Workspace {
                 if let Some(previous) = previous {
                     previous.await;
                 }
-                write_document(&this, id, path, cx).await.unwrap_or(false)
+                let saved = write_document(&this, id, path, format, cx).await;
+                this.update(cx, |this, cx| {
+                    if let Some(document) = this.document_mut(id) {
+                        document.writing = false;
+                    }
+                    this.update_watcher();
+                    cx.notify();
+                })
+                .ok();
+                saved.unwrap_or(false)
             })
             .shared();
         document.saving = Some(saving.clone());
@@ -291,6 +375,10 @@ impl Workspace {
     }
 
     fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Everything will be back next time, so there is nothing to ask.
+        if self.save_session_now(cx) {
+            return true;
+        }
         let dirty = self.dirty_ids();
         match dirty[..] {
             [] => return true,
@@ -373,7 +461,7 @@ impl Workspace {
     // Commands
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_document(None, String::new(), Format::default(), window, cx);
+        self.add_document(Opened::default(), window, cx);
     }
 
     fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,7 +491,9 @@ impl Workspace {
     }
 
     fn on_save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_as(self.active().id(), window, cx).detach();
+        let document = self.active();
+        self.save_as(document.id(), document.format, window, cx)
+            .detach();
     }
 
     fn on_save_all(&mut self, _: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,6 +665,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_save_all))
+            .on_action(cx.listener(Self::on_reload))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
@@ -600,6 +691,7 @@ impl Render for Workspace {
                     .child(bar),
             )
             .child(div().flex_1().min_h_0().child(editor))
+            .child(self.render_status_bar(cx))
     }
 }
 
@@ -614,55 +706,59 @@ async fn open_path(
         return Ok(());
     }
 
-    let source = path.clone();
-    let loaded = cx
-        .background_spawn(async move {
-            memocho_core::load(&source).map(|(text, format)| {
-                let risk = line_risk(&text);
-                (text, format, risk)
-            })
-        })
-        .await;
-    let (text, format) = match loaded {
-        Ok((_, _, LineRisk::Freezes)) => {
+    let opened = match load(path.clone(), None, cx).await {
+        Ok((opened, LineRisk::None)) => opened,
+        Ok((_, LineRisk::Freezes)) => {
             show_error(cx, s.cannot_open, &path, s.freezing_lines).await;
             return Ok(());
         }
-        Ok((text, format, LineRisk::Slow)) => {
+        Ok((opened, LineRisk::Slow)) => {
             let answers = [
                 PromptButton::ok(s.open_anyway),
                 PromptButton::cancel(s.cancel),
             ];
             let message = fill_in(s.slow_lines, file_name(&path));
-            let answer = cx.update(|window, cx| {
-                let detail = Some(s.slow_lines_detail);
-                window.prompt(PromptLevel::Info, &message, detail, &answers, cx)
-            })?;
-            if answer.await != Ok(0) {
+            let detail = s.slow_lines_detail;
+            if ask(cx, PromptLevel::Info, &message, detail, &answers).await != Some(0) {
                 return Ok(());
             }
-            (text, format)
+            opened
         }
-        Ok((text, format, LineRisk::None)) => (text, format),
-        Err(LoadError::Io(error)) if is_new_file(&error, &path) => {
-            (String::new(), Format::default())
-        }
+        Err(LoadError::Io(error)) if is_new_file(&error, &path) => Opened {
+            path: Some(path.clone()),
+            ..Opened::default()
+        },
         Err(error) => {
-            let detail = match &error {
-                LoadError::Io(error) => describe(error),
-                LoadError::NotAFile => s.not_a_file.into(),
-                LoadError::NotUtf8 => s.not_utf8.into(),
-            };
-            show_error(cx, s.cannot_open, &path, &detail).await;
+            show_error(cx, s.cannot_open, &path, &describe_load(&error)).await;
             return Ok(());
         }
     };
     this.update_in(cx, |this, window, cx| {
         // Opened by another request while this one was loading?
         if !this.activate_open(&path, window, cx) {
-            this.add_document(Some(path), text, format, window, cx);
+            this.add_document(opened, window, cx);
         }
     })
+}
+
+/// Reads away from the main thread.
+async fn load(
+    path: PathBuf,
+    encoding: Option<&'static Encoding>,
+    cx: &mut AsyncWindowContext,
+) -> Result<(Opened, LineRisk), LoadError> {
+    cx.background_spawn(async move {
+        let loaded = memocho_core::load(&path, encoding)?;
+        let risk = line_risk(&loaded.text);
+        let opened = Opened {
+            path: Some(path),
+            text: loaded.text,
+            format: loaded.format,
+            stamp: Some(loaded.stamp),
+        };
+        Ok((opened, risk))
+    })
+    .await
 }
 
 fn is_new_file(error: &io::Error, path: &Path) -> bool {
@@ -673,37 +769,72 @@ async fn write_document(
     this: &WeakEntity<Workspace>,
     id: EntityId,
     path: PathBuf,
+    mut format: Format,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<bool> {
-    let snapshot = this.update(cx, |this, cx| {
-        let document = this.document_mut(id)?;
-        let text: Rope = document.editor.read(cx).text().clone();
-        Some((text, document.format))
-    })?;
-    let Some((text, format)) = snapshot else {
-        return Ok(false);
-    };
-    let (target, contents) = (path.clone(), text.clone());
-    let result = cx
-        .background_spawn(async move { memocho_core::save(&target, &contents.to_string(), format) })
-        .await;
-    match result {
-        Ok(()) => this.update(cx, |this, cx| {
-            if let Some(document) = this.document_mut(id) {
-                document.path = Some(path);
-                document.saved = text;
-                document.refresh_dirty(cx);
-                cx.notify();
+    let s = strings();
+    if disk::has_changed(this, id, &path, cx).await? {
+        let answers = [
+            PromptButton::ok(s.overwrite),
+            PromptButton::cancel(s.cancel),
+        ];
+        let message = fill_in(s.ask_overwrite, file_name(&path));
+        let detail = s.ask_overwrite_detail;
+        if ask(cx, PromptLevel::Warning, &message, detail, &answers).await != Some(0) {
+            return Ok(false);
+        }
+    }
+    loop {
+        let snapshot = this.update(cx, |this, cx| {
+            let document = this.document_mut(id)?;
+            document.writing = true;
+            let text: Rope = document.editor.read(cx).text().clone();
+            Some((text, document.text_key, document.format))
+        })?;
+        let Some((text, key, format_before)) = snapshot else {
+            return Ok(false);
+        };
+        let (target, contents) = (path.clone(), text.clone());
+        let result = cx
+            .background_spawn(
+                async move { memocho_core::save(&target, &contents.to_string(), format) },
+            )
+            .await;
+        match result {
+            Ok(stamp) => {
+                return this.update(cx, |this, cx| {
+                    if let Some(document) = this.document_mut(id) {
+                        document.path = Some(path);
+                        if document.format == format_before {
+                            document.format = format;
+                        }
+                        document.set_saved(text, key, format, stamp, cx);
+                    }
+                    true
+                });
             }
-            true
-        }),
-        Err(SaveError { source, recovery }) => {
-            let mut detail = describe(&source);
-            if let Some(recovery) = recovery {
-                detail = format!("{detail}\n{}\n{}", strings().recovery, recovery.display());
+            Err(SaveError::Unencodable(character)) => {
+                let answers = [
+                    PromptButton::ok(s.save_as_utf8),
+                    PromptButton::cancel(s.cancel),
+                ];
+                let message = fill_in(s.unencodable, character);
+                let message = fill_in(&message, encodings::name_of(format));
+                let detail = s.unencodable_detail;
+                if ask(cx, PromptLevel::Warning, &message, detail, &answers).await != Some(0) {
+                    return Ok(false);
+                }
+                format.encoding = UTF_8;
+                format.bom = false;
             }
-            show_error(cx, strings().cannot_save, &path, &detail).await;
-            Ok(false)
+            Err(SaveError::Io { source, recovery }) => {
+                let mut detail = describe(&source);
+                if let Some(recovery) = recovery {
+                    detail = format!("{detail}\n{}\n{}", s.recovery, recovery.display());
+                }
+                show_error(cx, s.cannot_save, &path, &detail).await;
+                return Ok(false);
+            }
         }
     }
 }
@@ -711,6 +842,15 @@ async fn write_document(
 fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
+}
+
+fn describe_load(error: &LoadError) -> String {
+    let s = strings();
+    match error {
+        LoadError::Io(error) => describe(error),
+        LoadError::NotAFile | LoadError::Text(DecodeError::Binary) => s.not_a_file.into(),
+        LoadError::Text(DecodeError::Malformed) => s.malformed.into(),
+    }
 }
 
 fn describe(error: &io::Error) -> String {
@@ -724,18 +864,24 @@ fn describe(error: &io::Error) -> String {
     }
 }
 
+/// Resolves to the position of the answer.
+async fn ask(
+    cx: &mut AsyncWindowContext,
+    level: PromptLevel,
+    message: &str,
+    detail: &str,
+    answers: &[PromptButton],
+) -> Option<usize> {
+    let answer = cx.update(|window, cx| window.prompt(level, message, Some(detail), answers, cx));
+    answer.ok()?.await.ok()
+}
+
 /// Waits until the user has read it.
 async fn show_error(cx: &mut AsyncWindowContext, title: &str, path: &Path, detail: &str) {
     let message = fill_in(title, file_name(path));
     let answers = [PromptButton::ok(strings().accept)];
-    let shown = cx.update(|window, cx| {
-        window.prompt(PromptLevel::Critical, &message, Some(detail), &answers, cx)
-    });
-    if let Ok(answer) = shown {
-        answer.await.ok();
-    }
+    ask(cx, PromptLevel::Critical, &message, detail, &answers).await;
 }
 
 #[cfg(test)]
-#[path = "workspace_tests.rs"]
 mod tests;

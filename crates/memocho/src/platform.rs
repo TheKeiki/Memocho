@@ -1,5 +1,7 @@
 //! Platform-specific window choices.
 
+use std::path::PathBuf;
+
 use gpui_kit::{App, WindowBackgroundAppearance};
 
 /// Opacity of the window tint when `--tint` is not given.
@@ -32,4 +34,21 @@ pub fn menu_on_the_left(cx: &App) -> bool {
 #[cfg(target_os = "macos")]
 pub fn menu_on_the_left(_: &App) -> bool {
     false
+}
+
+/// Where the open tabs are kept between launches.
+pub fn session_folder(app_id: &str) -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    if cfg!(target_os = "macos") {
+        return Some(
+            home.join("Library/Application Support")
+                .join(app_id)
+                .join("session"),
+        );
+    }
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| home.join(".local/state"));
+    Some(state.join("memocho/session"))
 }
