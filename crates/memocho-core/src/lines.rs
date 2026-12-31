@@ -1,4 +1,4 @@
-//! Very long lines, which the GPUI Kit editor handles badly (docs/FASE-0.md).
+//! Very long lines, which the GPUI Kit editor handles badly.
 
 const SLOW_CHARS: usize = 20_000;
 const FREEZING_CHARS: usize = 1_000_000;

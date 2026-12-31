@@ -76,7 +76,7 @@ Solo hay que hacerlo una vez; después Memocho se abre con doble clic, como cual
 - **¿No aparece el botón?** Intenta abrir Memocho otra vez y regresa a esa pantalla. Apple solo lo muestra durante una hora, aproximadamente, después de cada intento.
 - **¿La Mac es del trabajo o de la escuela?** Puede que el administrador no permita abrir apps sin certificar.
 
-Haz esto solo si descargaste Memocho desde este repositorio. Apple explica el proceso en [Abrir apps en la Mac de forma segura](https://support.apple.com/es-mx/102445). Si prefieres no hacerlo, también puedes [compilarlo desde el código](docs/COMPILAR.md).
+Haz esto solo si descargaste Memocho desde este repositorio. Apple explica el proceso en [Abrir apps en la Mac de forma segura](https://support.apple.com/es-mx/102445). Si prefieres no hacerlo, también puedes compilarlo desde el código: con Xcode y [Rust](https://rustup.rs) instalados, ejecuta `./scripts/bundle-dev-macos.sh`.
 
 ## Instalación en Linux
 
