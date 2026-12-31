@@ -4,12 +4,14 @@ use gpui_kit::base::input::{
     Copy, Cut, MoveLineDown, MoveLineUp, Paste, Redo, Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, OsAction, actions};
+use gpui_kit::{Action, App, Context, KeyBinding, Menu, MenuItem, OsAction, Window, actions};
 
 use crate::strings::strings;
 
 /// Key context of the whole window.
 pub const CONTEXT: &str = "Memocho";
+/// Key context of the bar to find and replace.
+pub const FIND: &str = "Find";
 /// Same depth as the editor's own bindings, so ours win by coming later.
 const IN_EDITOR: &str = "Memocho > Input";
 
@@ -42,6 +44,8 @@ actions!(
         Reload,
         FindNext,
         FindPrevious,
+        ToggleExtended,
+        ToggleRegex,
         GoToLine,
         Duplicate,
         Join,
@@ -89,6 +93,16 @@ pub fn bind_keys(cx: &mut App) {
     bind(cx, "f5", InsertDateTime);
     bind(cx, "alt-d", ToggleCompare);
     bind(cx, "alt-p", TogglePreview);
+    // Option with a letter types a character on macOS.
+    let (extended, regex) = if cfg!(target_os = "macos") {
+        ("cmd-alt-x", "cmd-alt-r")
+    } else {
+        ("alt-x", "alt-r")
+    };
+    cx.bind_keys([
+        KeyBinding::new(extended, ToggleExtended, Some(FIND)),
+        KeyBinding::new(regex, ToggleRegex, Some(FIND)),
+    ]);
     // The kit already has Ctrl+F and Ctrl+H, or Cmd+F.
     if cfg!(target_os = "macos") {
         bind(cx, "cmd-alt-f", Replace);
@@ -138,7 +152,13 @@ pub struct MenuState {
     pub preview: Option<bool>,
 }
 
-pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
+/// Short enough to fit whole in a small window, hence the submenus.
+pub fn hamburger(
+    menu: PopupMenu,
+    state: MenuState,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let s = strings();
     menu.menu(s.new_tab, Box::new(NewTab))
         .menu(s.open, Box::new(Open))
@@ -148,22 +168,29 @@ pub fn hamburger(menu: PopupMenu, state: MenuState) -> PopupMenu {
         .menu(s.save_all, Box::new(SaveAll))
         .menu(s.reload, Box::new(Reload))
         .separator()
-        .menu(s.find, Box::new(Search))
-        .menu(s.replace, Box::new(Replace))
-        .menu(s.go_to_line, Box::new(GoToLine))
-        .menu_with_enable(s.search_web, Box::new(SearchWeb), state.selected)
-        .separator()
-        .menu_with_enable(s.compare, Box::new(ToggleCompare), state.changed)
-        .menu_with_check_and_disabled(
-            s.preview,
-            state.preview == Some(true),
-            Box::new(TogglePreview),
-            state.preview.is_none(),
-        )
-        .menu_with_check(s.word_wrap, state.wrap, Box::new(ToggleWrap))
-        .menu(s.zoom_in, Box::new(ZoomIn))
-        .menu(s.zoom_out, Box::new(ZoomOut))
-        .menu(s.zoom_reset, Box::new(ZoomReset))
+        .submenu(s.find_menu, window, cx, move |menu, _, _| {
+            menu.menu(s.find, Box::new(Search))
+                .menu(s.replace, Box::new(Replace))
+                .menu(s.find_next, Box::new(FindNext))
+                .menu(s.find_previous, Box::new(FindPrevious))
+                .separator()
+                .menu(s.go_to_line, Box::new(GoToLine))
+                .menu_with_enable(s.search_web, Box::new(SearchWeb), state.selected)
+        })
+        .submenu(s.view, window, cx, move |menu, _, _| {
+            menu.menu_with_enable(s.compare, Box::new(ToggleCompare), state.changed)
+                .menu_with_check_and_disabled(
+                    s.preview,
+                    state.preview == Some(true),
+                    Box::new(TogglePreview),
+                    state.preview.is_none(),
+                )
+                .menu_with_check(s.word_wrap, state.wrap, Box::new(ToggleWrap))
+                .separator()
+                .menu(s.zoom_in, Box::new(ZoomIn))
+                .menu(s.zoom_out, Box::new(ZoomOut))
+                .menu(s.zoom_reset, Box::new(ZoomReset))
+        })
         .separator()
         .menu(s.settings_item, Box::new(ToggleSettings))
         .separator()

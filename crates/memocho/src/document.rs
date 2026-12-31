@@ -145,7 +145,8 @@ pub fn new_editor(text: String, window: &mut Window, cx: &mut Context<EditorStat
         .auto_close(false)
         .indent_guides(false)
         .folding(false)
-        .searchable(true)
+        // Find has its own bar.
+        .searchable(false)
         .line_number(false)
         .gutter_decorations_width(px(4.))
         .gutter_order([GutterColumn::Decorations, GutterColumn::LineNumbers]);

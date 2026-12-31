@@ -2,6 +2,7 @@
 
 mod compare;
 mod disk;
+mod find;
 mod preview;
 mod session;
 mod settings;
@@ -39,6 +40,7 @@ use crate::platform;
 use crate::preferences::{self, Preferences};
 use crate::strings::{fill_in, strings};
 use crate::watch::Watcher;
+use gpui_kit::base::input::{Replace, Search};
 
 pub struct Workspace {
     /// Never empty.
@@ -48,6 +50,7 @@ pub struct Workspace {
     asking: bool,
     title: SharedString,
     watcher: Option<Watcher>,
+    find: find::FindBar,
     go_to_line: Option<tools::GoToLineBar>,
     compare: Option<compare::Compare>,
     settings: Option<settings::Screen>,
@@ -95,6 +98,7 @@ impl Workspace {
             asking: false,
             title: SharedString::default(),
             watcher: None,
+            find: find::FindBar::new(window, cx),
             go_to_line: None,
             compare: None,
             settings: None,
@@ -140,6 +144,10 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.documents.get(self.active);
+        if let Some(editor) = previous.map(|document| document.editor.clone()) {
+            editor.update(cx, |editor, cx| editor.close_search(cx));
+        }
         self.active = index.min(self.documents.len() - 1);
         self.go_to_line = None;
         self.compare = None;
@@ -147,6 +155,9 @@ impl Workspace {
         self.active()
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
+        if self.find.open {
+            self.apply_search(cx);
+        }
         cx.notify();
     }
 
@@ -633,8 +644,8 @@ impl Workspace {
             .small()
             .icon(IconName::Menu)
             .tooltip(strings().menu)
-            .dropdown_menu(move |menu, _, _| {
-                actions::hamburger(menu.action_context(focus.clone()), state)
+            .dropdown_menu(move |menu, window, cx| {
+                actions::hamburger(menu.action_context(focus.clone()), state, window, cx)
             })
     }
 
@@ -752,6 +763,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_save_all))
             .on_action(cx.listener(Self::on_reload))
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(Self::on_replace))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_previous))
             .on_action(cx.listener(Self::on_go_to_line))
@@ -789,6 +802,7 @@ impl Render for Workspace {
                     .child(bar),
             )
             .children(self.render_go_to_line(cx))
+            .children(self.render_find(cx))
             .child(div().flex_1().min_h_0().child(content))
             .when(status_bar, |this| this.child(self.render_status_bar(cx)))
     }

@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use memocho_core::LineEnding;
 use memocho_core::encoding::{SHIFT_JIS, UTF_16LE, WINDOWS_1252};
+use memocho_core::{LineEnding, SearchMode};
 use std::time::Duration;
 
 use super::*;
@@ -703,7 +703,7 @@ fn finding_and_replacing(cx: &mut TestAppContext) {
     let matches = |cx: &mut VisualTestContext| {
         f.workspace.read_with(cx, |w, cx| {
             let session = w.active().editor.read(cx).search_session();
-            (session.open, session.matcher.len())
+            (session.is_active(), session.matcher.len())
         })
     };
     assert_eq!(matches(cx), (true, 3));
@@ -733,6 +733,96 @@ fn finding_and_replacing(cx: &mut TestAppContext) {
     assert_eq!((count, f.text(cx).as_str()), (3, "x dos x\nx"));
     press(cx, "secondary-z");
     assert_eq!(f.text(cx), before);
+}
+
+#[gpui_kit::test]
+fn finding_line_breaks(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let path = f.file("a.txt", "uno\r\ndos\r\n\r\ntres\\n");
+    f.open(&[&path], cx);
+    let extended = if cfg!(target_os = "macos") {
+        "cmd-alt-x"
+    } else {
+        "alt-x"
+    };
+    let found = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f.workspace.read_with(cx, |w, cx| {
+            let session = w.active().editor.read(cx).search_session();
+            (w.find.mode, session.matcher.len())
+        })
+    };
+    press(cx, "secondary-f");
+    cx.run_until_parked();
+    cx.simulate_input("\\n");
+    assert_eq!(found(cx), (SearchMode::Normal, 1));
+    press(cx, extended);
+    assert_eq!(found(cx), (SearchMode::Extended, 3));
+    // As the file has them.
+    cx.simulate_input("\\r\\n\\r\\n");
+    assert_eq!(found(cx), (SearchMode::Extended, 0));
+    press(cx, "secondary-a");
+    cx.simulate_input("\\r\\n\\r\\n");
+    assert_eq!(found(cx), (SearchMode::Extended, 1));
+
+    let replace = |with: &'static str, cx: &mut VisualTestContext| {
+        f.workspace.update_in(cx, |w, window, cx| {
+            let field = w.find.replacement.clone();
+            field.update(cx, |field, cx| field.set_value(with, window, cx));
+            w.replace_matches(true, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    replace("\\t\\r\\n", cx);
+    assert_eq!(f.text(cx), "uno\ndos\t\ntres\\n");
+    press(cx, "escape secondary-s");
+    cx.run_until_parked();
+    assert_eq!(fs::read(&path).unwrap(), b"uno\r\ndos\t\r\ntres\\n");
+
+    // Selected line breaks turn the mode on.
+    f.workspace.update(cx, |w, cx| {
+        w.find.mode = SearchMode::Normal;
+        let editor = w.active().editor.clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(2..5, cx));
+    });
+    press(cx, "secondary-f");
+    assert_eq!(found(cx), (SearchMode::Extended, 1));
+    let typed = f
+        .workspace
+        .read_with(cx, |w, cx| w.find.query.read(cx).value());
+    assert_eq!(typed, "o\\nd");
+}
+
+#[gpui_kit::test]
+fn the_search_goes_along_with_the_tabs(cx: &mut TestAppContext) {
+    let (f, cx) = start(cx);
+    let (a, b) = (f.file("a.txt", "uno uno"), f.file("b.txt", "uno"));
+    f.open(&[&a, &b], cx);
+    let sessions = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f.workspace.read_with(cx, |w, cx| {
+            let sessions = w.documents.iter().map(|document| {
+                let session = document.editor.read(cx).search_session();
+                (session.is_active(), session.matcher.len())
+            });
+            sessions.collect::<Vec<_>>()
+        })
+    };
+    press(cx, "secondary-f");
+    cx.run_until_parked();
+    cx.simulate_input("uno");
+    assert_eq!(sessions(cx), [(false, 0), (true, 1)]);
+    press(cx, "ctrl-tab");
+    assert_eq!(sessions(cx), [(true, 2), (false, 1)]);
+    // Closed, it can still go on in the other tab.
+    f.workspace.update(cx, |w, cx| w.close_find(cx));
+    press(cx, "ctrl-tab");
+    f.workspace.update(cx, |w, cx| w.find(true, cx));
+    assert_eq!(sessions(cx), [(false, 2), (false, 1)]);
+    let selected = f.workspace.read_with(cx, |w, cx| {
+        w.active().editor.read(cx).selected_text().to_string()
+    });
+    assert_eq!(selected, "uno");
 }
 
 #[gpui_kit::test]

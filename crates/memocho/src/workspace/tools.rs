@@ -125,10 +125,11 @@ impl Workspace {
     }
 
     /// Selects the next match of the last search, also with the bar closed.
-    fn find(&mut self, next: bool, cx: &mut Context<Self>) {
+    pub(super) fn find(&mut self, next: bool, cx: &mut Context<Self>) {
         if !self.shows_text() {
             return;
         }
+        self.apply_search(cx);
         let editor = self.active().editor.clone();
         editor.update(cx, |editor, cx| {
             let found = if next {
@@ -151,7 +152,7 @@ impl Workspace {
         self.compare = None;
         self.settings = None;
         let editor = self.active().editor.clone();
-        editor.update(cx, |editor, cx| editor.close_search(cx));
+        self.close_find(cx);
         let lines = editor.read(cx).text().lines_len();
         let current = editor.read(cx).cursor_position().line + 1;
         let input = cx.new(|cx| {
