@@ -1,7 +1,7 @@
 //! Phase 0 technical spike: custom title bar, tabs and the GPUI Kit editor.
 //!
-//! `memocho [FILE]` opens the test window. `memocho --bench FILE` scrolls and
-//! types on its own, prints timings and quits.
+//! `memocho [--tint 0..1] [FILE]` opens the test window. `memocho --bench FILE`
+//! scrolls and types on its own, prints timings and quits.
 
 mod platform;
 mod stats;
@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Theme, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Context, Entity, Pixels, SharedString, Window, WindowBounds, WindowDecorations,
-    WindowOptions, canvas, div, fill, point, px, size,
+    WindowOptions, canvas, div, fill, point, px, size, transparent_black,
 };
 
 use stats::summarize;
@@ -29,6 +29,20 @@ const BENCH_BUDGET: Duration = Duration::from_secs(6);
 struct Document {
     title: SharedString,
     editor: Entity<EditorState>,
+}
+
+/// Follows the system's light or dark mode and leaves a single tinted surface.
+///
+/// GPUI Kit's window root always paints the theme background, so the tint has
+/// to live there; every surface above it must be see-through.
+fn apply_theme(tint: f32, window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    Theme::update(cx, |theme| {
+        theme.background = theme.background.opacity(tint);
+        theme.title_bar = transparent_black();
+        theme.tab_bar = transparent_black();
+        theme.tab_active = theme.foreground.opacity(0.08);
+    });
 }
 
 struct Workspace {
@@ -45,7 +59,9 @@ impl Workspace {
                 editor: cx.new(|cx| {
                     let mut state = EditorState::new(window, cx).default_value(text);
                     state.set_soft_wrap(false, window, cx);
-                    state
+                    // The gutter needs an opaque fill to hide text scrolled
+                    // under it, which would show as a band over the tint.
+                    state.line_number(false)
                 }),
             })
             .collect();
@@ -106,7 +122,6 @@ fn pixel_pattern() -> impl IntoElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = strings();
-        let opacity = platform::surface_opacity();
         let viewport = window.viewport_size();
         let status = format!(
             "{} {:.0} %  ·  {} {:.0}×{:.0}",
@@ -125,10 +140,9 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().background.opacity(opacity))
             .text_color(cx.theme().foreground)
             .child(
-                TitleBar::new().child(
+                TitleBar::new().bg(transparent_black()).child(
                     TabBar::new("tabs")
                         .selected_index(self.active)
                         .on_click(cx.listener(|this, index: &usize, window, cx| {
@@ -248,6 +262,18 @@ fn main() {
     if bench {
         args.remove(0);
     }
+    let mut tint = platform::default_tint();
+    if args.first().is_some_and(|arg| arg == "--tint") {
+        args.remove(0);
+        let value = (!args.is_empty()).then(|| args.remove(0));
+        match value.and_then(|v| v.to_str()?.parse::<f32>().ok()) {
+            Some(value) if (0.0..=1.0).contains(&value) => tint = value,
+            _ => {
+                eprintln!("--tint 0..1");
+                std::process::exit(2);
+            }
+        }
+    }
 
     let s = strings();
     let mut texts = vec![
@@ -278,12 +304,16 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_background: platform::window_background(),
+                window_background: platform::window_background(tint),
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some(APP_ID.to_owned()),
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
+                apply_theme(tint, window, cx);
+                window
+                    .observe_window_appearance(move |window, cx| apply_theme(tint, window, cx))
+                    .detach();
                 let workspace = cx.new(|cx| Workspace::new(texts, window, cx));
                 if bench {
                     let editor = workspace.read(cx).documents[0].editor.clone();
