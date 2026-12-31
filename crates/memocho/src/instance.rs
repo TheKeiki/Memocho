@@ -31,9 +31,14 @@ fn runtime_folder() -> Option<PathBuf> {
     } else {
         "XDG_RUNTIME_DIR"
     };
-    std::env::var_os(variable)
+    let folder = std::env::var_os(variable)
         .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
+        .filter(|folder| folder.is_absolute())?;
+    // Each launch of a Flatpak has its own runtime folder, except for this.
+    Some(match std::env::var_os("FLATPAK_ID") {
+        Some(id) => folder.join("app").join(id),
+        None => folder,
+    })
 }
 
 pub fn launch(app_id: &str, paths: &[PathBuf]) -> io::Result<Launch> {
