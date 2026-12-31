@@ -23,7 +23,7 @@ Memocho is **based on [Notepads](https://github.com/0x7c13/Notepads) by 0x7c13**
 * A design Windows users already know.
 * Stupidly fast and lightweight.
 * Launch it from the command line by typing `memocho` or `memocho path/to/file`.
-* Multi-line editing: several cursors at once.
+* Multi-line editing support.
 * Extended search.
 * Web search.
 * Built-in live Markdown preview.

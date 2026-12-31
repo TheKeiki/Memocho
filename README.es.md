@@ -23,7 +23,7 @@ Memocho toma **como base [Notepads](https://github.com/0x7c13/Notepads) de 0x7c1
 * Diseño conocido por usuarios de Windows.
 * Estúpidamente rápido y ligero.
 * Inícialo desde la línea de comandos escribiendo `memocho` o `memocho ruta/del/archivo`.
-* Escritura multilínea: varios cursores a la vez.
+* Soporte de escritura multilínea.
 * Búsqueda extendida.
 * Búsqueda web.
 * Vista previa en tiempo real de Markdown integrada.
