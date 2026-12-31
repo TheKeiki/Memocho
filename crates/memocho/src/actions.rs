@@ -6,7 +6,9 @@ use gpui_kit::base::input::{
     Copy, Cut, MoveLineDown, MoveLineUp, Paste, Redo, Replace, Search, SelectAll, Undo,
 };
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, App, Context, KeyBinding, Menu, MenuItem, OsAction, SharedString, Window, actions, div,
@@ -137,6 +139,8 @@ pub fn bind_keys(cx: &mut App) {
         bind(cx, "shift-f3", FindPrevious);
         bind(cx, "ctrl-g", GoToLine);
         bind(cx, "ctrl-e", SearchWeb);
+        // The menus show the last one, which was Shift+Insert.
+        bind(cx, "ctrl-v", Paste);
         bind(cx, "f1", ToggleSettings);
         bind(cx, "ctrl-,", ToggleSettings);
         // On macOS these keys move the cursor by words.
@@ -219,6 +223,24 @@ pub fn hamburger(
         })
         .separator()
         .menu(s.settings_item, Box::new(ToggleSettings))
+}
+
+/// What a right click on the text shows.
+pub fn text_menu(menu: NativeMenu, editor: &EditorState) -> NativeMenu {
+    let s = strings();
+    let can = editor.context_menu_capabilities();
+    let editable = !can.is_disabled() && !can.is_readonly();
+    // Not the kit's own menu, which has things for programming.
+    let menu = menu
+        .menu_with_disabled(s.cut, !(editable && can.is_copyable()), Box::new(Cut))
+        .menu_with_disabled(s.copy, !can.is_copyable(), Box::new(Copy))
+        .menu_with_disabled(s.paste, !editable, Box::new(Paste))
+        .separator()
+        .menu(s.select_all, Box::new(SelectAll));
+    if editor.selected_text().to_string().trim().is_empty() {
+        return menu;
+    }
+    menu.separator().menu(s.search_web, Box::new(SearchWeb))
 }
 
 fn recent_files(menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {

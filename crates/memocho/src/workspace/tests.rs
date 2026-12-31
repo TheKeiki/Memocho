@@ -1129,6 +1129,30 @@ fn searching_the_web_for_the_selection(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some(address));
 }
 
+// On macOS the menu belongs to the system.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn searching_the_web_with_a_right_click(cx: &mut TestAppContext) {
+    let (_f, cx) = start(cx);
+    cx.simulate_input("hola hola hola");
+    let last_item = |cx: &mut VisualTestContext| {
+        let position = gpui_kit::point(px(60.), px(50.));
+        let button = gpui_kit::MouseButton::Right;
+        cx.simulate_mouse_down(position, button, gpui_kit::Modifiers::default());
+        cx.simulate_mouse_up(position, button, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        press(cx, "up");
+        press(cx, "enter");
+        cx.run_until_parked();
+    };
+    // Without a selection the last one is another: it selects everything.
+    last_item(cx);
+    assert_eq!(cx.opened_url(), None);
+    last_item(cx);
+    let address = "https://duckduckgo.com/?q=hola+hola+hola";
+    assert_eq!(cx.opened_url().as_deref(), Some(address));
+}
+
 #[gpui_kit::test]
 fn renaming_the_file(cx: &mut TestAppContext) {
     let (f, cx) = start(cx);

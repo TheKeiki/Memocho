@@ -831,6 +831,10 @@ impl Render for Workspace {
             .appearance(false)
             .bordered(false)
             .text_size(self.text_size(cx))
+            .context_menu({
+                let editor = document.editor.clone();
+                move |menu, _, cx| actions::text_menu(menu, editor.read(cx))
+            })
             .size_full();
         let editor = div()
             .relative()
