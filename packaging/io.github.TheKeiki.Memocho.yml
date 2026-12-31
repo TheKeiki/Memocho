@@ -1,0 +1,35 @@
+# For a bundle of our own, with scripts/package-flatpak.sh.
+id: io.github.TheKeiki.Memocho
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: memocho
+finish-args:
+  - --socket=wayland
+  - --device=dri
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+modules:
+  - name: memocho
+    buildsystem: simple
+    build-commands:
+      - ./scripts/build-release.sh
+      - ./scripts/third-party-licenses.py "$(rustc --print host-tuple)" THIRD-PARTY-LICENSES.txt
+      - install -Dm755 target/dist/memocho -t /app/bin
+      - install -Dm644 packaging/$FLATPAK_ID.desktop -t /app/share/applications
+      - install -Dm644 packaging/$FLATPAK_ID.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 assets/icon/memocho.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
+      - for size in 16 24 32; do install -Dm644 assets/icon/memocho-$size.svg /app/share/icons/hicolor/${size}x$size/apps/$FLATPAK_ID.svg; done
+      - install -Dm644 LICENSE NOTICE THIRD-PARTY-LICENSES.txt -t /app/share/licenses/$FLATPAK_ID
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - dist
+          - referencia
+          - .git

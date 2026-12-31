@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "memocho"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ashpd 0.14.3",
  "chrono",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "memocho-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "chardetng",
  "encoding_rs",

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/memocho", "crates/memocho-core"]
 
 [workspace.package]
-version = "0.0.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -13,3 +13,12 @@ repository = "https://github.com/TheKeiki/Memocho"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+[profile.release]
+strip = true
+
+# For the packages: slower to build, smaller and faster to run.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

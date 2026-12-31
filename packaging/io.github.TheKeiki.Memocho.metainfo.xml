@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.TheKeiki.Memocho</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Memocho</name>
+  <summary>A small notepad</summary>
+  <summary xml:lang="es">Un bloc de notas pequeño</summary>
+  <developer id="io.github.thekeiki">
+    <name>Keiki</name>
+  </developer>
+  <description>
+    <p>Memocho opens fast, stays out of the way and does not lose what you write.</p>
+    <p xml:lang="es">Memocho abre rápido, no estorba y no pierde lo que escribes.</p>
+    <ul>
+      <li>Tabs and windows that come back, unsaved text included</li>
+      <li xml:lang="es">Pestañas y ventanas que regresan, también con lo que no guardaste</li>
+      <li>Keeps the encoding and the line endings of each file</li>
+      <li xml:lang="es">Conserva la codificación y el fin de línea de cada archivo</li>
+      <li>Find and replace with regular expressions</li>
+      <li xml:lang="es">Busca y reemplaza con expresiones regulares</li>
+      <li>Markdown preview and a view of your changes</li>
+      <li xml:lang="es">Vista previa de Markdown y comparación de tus cambios</li>
+      <li>No telemetry</li>
+      <li xml:lang="es">Sin telemetría</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.TheKeiki.Memocho.desktop</launchable>
+  <url type="homepage">https://github.com/TheKeiki/Memocho</url>
+  <url type="bugtracker">https://github.com/TheKeiki/Memocho/issues</url>
+  <url type="vcs-browser">https://github.com/TheKeiki/Memocho</url>
+  <provides>
+    <binary>memocho</binary>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-31"/>
+  </releases>
+</component>
