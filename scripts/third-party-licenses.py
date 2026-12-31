@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes the licenses of the libraries inside Memocho, for the packages.
 
-third-party-licenses.py TARGET OUTPUT
+third-party-licenses.py TARGET... OUTPUT
 
-TARGET is a Rust target, such as x86_64-unknown-linux-gnu.
+Each TARGET is a Rust target, such as x86_64-unknown-linux-gnu.
 """
 
 import json
@@ -15,16 +15,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IS_LICENSE = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense|ofl)", re.I)
-# Two licenses that ask to say more than their own text.
+# Some licenses ask to say where the source is.
 SOURCES = "The source code of every library is at https://crates.io/crates/NAME/VERSION.\n"
 
 
-def linked_packages(target: str) -> list[dict]:
+def linked_packages(targets: list[str]) -> list[dict]:
     """Everything that ends up in the program: no build or test tools."""
     command = ["cargo", "metadata", "--format-version=1", "--locked"]
-    output = subprocess.run(
-        [*command, f"--filter-platform={target}"], cwd=ROOT, stdout=subprocess.PIPE, check=True
-    ).stdout
+    command += [f"--filter-platform={target}" for target in targets]
+    output = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout
     metadata = json.loads(output)
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -58,8 +57,8 @@ def license_texts(package: dict) -> list[str]:
 
 
 def main() -> None:
-    target, output = sys.argv[1:]
-    packages = linked_packages(target)
+    *targets, output = sys.argv[1:]
+    packages = linked_packages(targets)
     users, missing = defaultdict(list), []
     for package in packages:
         name = f"{package['name']} {package['version']}"
