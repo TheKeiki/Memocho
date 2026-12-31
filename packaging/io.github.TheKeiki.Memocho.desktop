@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Memocho
+GenericName=Notepad
+GenericName[es]=Bloc de notas
+Comment=A small notepad
+Comment[es]=Un bloc de notas pequeño
+Exec=memocho %F
+Icon=io.github.TheKeiki.Memocho
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.TheKeiki.Memocho
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;

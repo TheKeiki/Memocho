@@ -146,13 +146,15 @@ const EN: Strings = Strings {
     read_only_disk: "The disk is read-only.",
 };
 
-/// The language of the usual POSIX locale variables; English otherwise.
+/// The language of the usual POSIX locale variables or, without them as when
+/// Finder opens the app, the system's. English when it is neither of ours.
 pub fn strings() -> &'static Strings {
     static CURRENT: LazyLock<&Strings> = LazyLock::new(|| {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .filter_map(|name| std::env::var(name).ok())
             .find(|value| !value.is_empty())
+            .or_else(sys_locale::get_locale)
             .unwrap_or_default();
         for_locale(&locale)
     });

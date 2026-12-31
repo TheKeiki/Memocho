@@ -4254,6 +4254,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "memocho-core",
+ "sys-locale",
  "tempfile",
  "url",
 ]
