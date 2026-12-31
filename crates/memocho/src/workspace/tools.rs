@@ -191,6 +191,7 @@ impl Workspace {
                 .flex()
                 .flex_none()
                 .items_center()
+                .justify_end()
                 .gap_2()
                 .px_3()
                 .py_2()
@@ -210,7 +211,6 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .flex_1()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(fill_in(strings().line_number, lines)),
